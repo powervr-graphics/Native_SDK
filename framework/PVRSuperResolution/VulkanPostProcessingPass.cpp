@@ -22,6 +22,10 @@ void VulkanPostProcessingPass::init(const VulkanInitializationData& initializati
 	_queue = initializationData.queue;
 
 	VkQueueFlagBits requiredQueueFlagBits{ VK_QUEUE_GRAPHICS_BIT };
+	if (_postProcessingMethod == PostProcessingMethod::NeuralSuperResolution)
+	{
+		requiredQueueFlagBits = VK_QUEUE_COMPUTE_BIT;
+	}
 
 	assertCondition((initializationData.queueFamilyIndex & requiredQueueFlagBits) == 0, "ERROR: Provided queue in VulkanPostProcessingPass::init does not have compute capabilities.");
 
@@ -51,6 +55,10 @@ void VulkanPostProcessingPass::init(const VulkanInitializationData& initializati
 	{
 		// Current compute pass API is supposed to be the only pass present		
 		_vectorVectorInputImageView = initializationData.vectorInputImageView;
+		if (!initializationData.vectorInputImage.empty())
+		{
+			_vectorVectorInputImage = initializationData.vectorInputImage;
+		}
 		adaptVectorDataToVectorVectorData(initializationData.vectorOutputImageView, _vectorVectorOutputImageView);
 	}
 	
@@ -104,30 +112,49 @@ void VulkanPostProcessingPass::buildCommandPool()
 
 void VulkanPostProcessingPass::shutdown()
 {
+	// The build functions are virtual and may not create every object, so treat each handle as optional and reset
+	// it after destruction, which also makes shutdown safe to call more than once
 	destroyVulkanObjectVector<PFN_vkDestroyPipeline, VkPipeline>(_device, _vk->vkDestroyPipeline, _vectorPipeline);
+	_vectorPipeline.clear();
 	destroyVulkanObjectVector<PFN_vkDestroyFramebuffer, VkFramebuffer>(_device, _vk->vkDestroyFramebuffer, _vectorFramebuffer);
-	destroyVulkanObjectVector<PFN_vkDestroyDescriptorSetLayout, VkDescriptorSetLayout>(_device, _vk->vkDestroyDescriptorSetLayout, _vectorDescriptorSetLayout);	
-	destroyVulkanObjectVector<PFN_vkDestroyPipelineLayout, VkPipelineLayout>(_device, _vk->vkDestroyPipelineLayout, _vectorPipelineLayout);	
+	_vectorFramebuffer.clear();
+	destroyVulkanObject<PFN_vkDestroyRenderPass, VkRenderPass>(_device, _vk->vkDestroyRenderPass, _renderPass);
+	_renderPass = VK_NULL_HANDLE;
+	destroyVulkanObjectVector<PFN_vkDestroyDescriptorSetLayout, VkDescriptorSetLayout>(_device, _vk->vkDestroyDescriptorSetLayout, _vectorDescriptorSetLayout);
+	_vectorDescriptorSetLayout.clear();
+	destroyVulkanObjectVector<PFN_vkDestroyPipelineLayout, VkPipelineLayout>(_device, _vk->vkDestroyPipelineLayout, _vectorPipelineLayout);
+	_vectorPipelineLayout.clear();
 	destroyVulkanObject<PFN_vkDestroySampler, VkSampler>(_device, _vk->vkDestroySampler, _sampler);
+	_sampler = VK_NULL_HANDLE;
 	destroyVulkanObject<PFN_vkDestroyDescriptorPool, VkDescriptorPool>(_device, _vk->vkDestroyDescriptorPool, _descriptorPool);
+	_descriptorPool = VK_NULL_HANDLE;
+	// Descriptor sets are freed together with their pool
+	_vectorDescriptorSet.clear();
 	destroyVulkanObject<PFN_vkDestroyCommandPool, VkCommandPool>(_device, _vk->vkDestroyCommandPool, _commandPool);
+	_commandPool = VK_NULL_HANDLE;
 
 	// Each pass will receive input either from the application or from a previous pass, being it the output of that pass.
 	// No need to destroy input images or image views
 
 	destroyVulkanObjectVectorOfVectors<PFN_vkDestroyImage, VkImage>(_device, _vk->vkDestroyImage, _vectorVectorOutputImage);
+	_vectorVectorOutputImage.clear();
 	destroyVulkanObjectVectorOfVectors<PFN_vkFreeMemory, VkDeviceMemory>(_device, _vk->vkFreeMemory, _vectorVectorOutputImageDeviceMemory);
+	_vectorVectorOutputImageDeviceMemory.clear();
 
 	// Each pass will output to either an image built by the pass or to an image provided by the application using the
 	// library. Destroy image views only if built by the SuperResolution pass.
 
-	if (_postprocessingPassOrder != PostprocessingPassOrder::LastPass)
+	if ((_postprocessingPassOrder == PostprocessingPassOrder::FirstPass) ||
+		(_postprocessingPassOrder == PostprocessingPassOrder::IntermediatePass))
 	{
 		destroyVulkanObjectVectorOfVectors<PFN_vkDestroyImageView, VkImageView>(_device, _vk->vkDestroyImageView, _vectorVectorOutputImageView);
+		_vectorVectorOutputImageView.clear();
 	}
 
 	destroyVulkanObjectVector<PFN_vkDestroyBuffer, VkBuffer>(_device, _vk->vkDestroyBuffer, _vectorBuffer);
+	_vectorBuffer.clear();
 	destroyVulkanObjectVector<PFN_vkFreeMemory, VkDeviceMemory>(_device, _vk->vkFreeMemory, _vectorBufferDeviceMemory);
+	_vectorBufferDeviceMemory.clear();
 }
 
 void VulkanPostProcessingPass::allocateDescriptorSets()

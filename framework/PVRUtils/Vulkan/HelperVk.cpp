@@ -653,7 +653,7 @@ pvrvk::Swapchain createSwapchainHelper(const pvrvk::Device& device, const pvrvk:
 	createInfo.compositeAlpha = supportedCompositeAlphaFlags;
 	createInfo.surface = surface;
 
-	displayAttributes.swapLength = std::min<uint32_t>(static_cast<uint32_t>(displayAttributes.swapLength), surfaceCapabilities.getMinImageCount());
+	displayAttributes.swapLength = std::max<uint32_t>(static_cast<uint32_t>(displayAttributes.swapLength), surfaceCapabilities.getMinImageCount());
 	if (surfaceCapabilities.getMaxImageCount()) { displayAttributes.swapLength = std::min<uint32_t>(displayAttributes.swapLength, surfaceCapabilities.getMaxImageCount()); }
 
 	createInfo.minImageCount = displayAttributes.swapLength;
@@ -1662,18 +1662,18 @@ pvrvk::RenderPass createOnScreenRenderPass(const pvrvk::Swapchain& swapchain, bo
 	}
 
 	std::vector<pvrvk::SubpassDependency> dependencies;
-	dependencies.emplace_back(pvrvk::SubpassExternal, 0, pvrvk::PipelineStageFlags::e_BOTTOM_OF_PIPE_BIT, pvrvk::PipelineStageFlags::e_COLOR_ATTACHMENT_OUTPUT_BIT,
-		pvrvk::AccessFlags::e_NONE, pvrvk::AccessFlags::e_COLOR_ATTACHMENT_READ_BIT | pvrvk::AccessFlags::e_COLOR_ATTACHMENT_WRITE_BIT, pvrvk::DependencyFlags::e_BY_REGION_BIT);
-
-	dependencies.emplace_back(0, pvrvk::SubpassExternal, pvrvk::PipelineStageFlags::e_COLOR_ATTACHMENT_OUTPUT_BIT, pvrvk::PipelineStageFlags::e_BOTTOM_OF_PIPE_BIT,
-		pvrvk::AccessFlags::e_COLOR_ATTACHMENT_READ_BIT | pvrvk::AccessFlags::e_COLOR_ATTACHMENT_WRITE_BIT, pvrvk::AccessFlags::e_NONE, pvrvk::DependencyFlags::e_BY_REGION_BIT);
-
+	pvrvk::PipelineStageFlags attachmentStages = pvrvk::PipelineStageFlags::e_COLOR_ATTACHMENT_OUTPUT_BIT;
+	pvrvk::AccessFlags attachmentAccess = pvrvk::AccessFlags::e_COLOR_ATTACHMENT_READ_BIT | pvrvk::AccessFlags::e_COLOR_ATTACHMENT_WRITE_BIT;
 	if (hasDepthStencil)
 	{
-		dependencies.emplace_back(pvrvk::SubpassExternal, 0, pvrvk::PipelineStageFlags::e_LATE_FRAGMENT_TESTS_BIT, pvrvk::PipelineStageFlags::e_EARLY_FRAGMENT_TESTS_BIT,
-			pvrvk::AccessFlags::e_NONE, pvrvk::AccessFlags::e_DEPTH_STENCIL_ATTACHMENT_READ_BIT | pvrvk::AccessFlags::e_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-			pvrvk::DependencyFlags::e_BY_REGION_BIT);
+		attachmentStages |= pvrvk::PipelineStageFlags::e_EARLY_FRAGMENT_TESTS_BIT | pvrvk::PipelineStageFlags::e_LATE_FRAGMENT_TESTS_BIT;
+		attachmentAccess |= pvrvk::AccessFlags::e_DEPTH_STENCIL_ATTACHMENT_READ_BIT | pvrvk::AccessFlags::e_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
 	}
+	dependencies.emplace_back(pvrvk::SubpassExternal, 0, attachmentStages, attachmentStages,
+		attachmentAccess, attachmentAccess, pvrvk::DependencyFlags::e_BY_REGION_BIT);
+
+	dependencies.emplace_back(0, pvrvk::SubpassExternal, attachmentStages, pvrvk::PipelineStageFlags::e_BOTTOM_OF_PIPE_BIT,
+		attachmentAccess, pvrvk::AccessFlags::e_NONE, pvrvk::DependencyFlags::e_BY_REGION_BIT);
 
 	rpInfo.addSubpassDependencies(dependencies.data(), static_cast<uint32_t>(dependencies.size()));
 	rpInfo.setSubpass(0, subpass);

@@ -1,4 +1,5 @@
-cmake_minimum_required(VERSION 3.10)
+cmake_minimum_required(VERSION 3.22.1)
+project(tinygltf_android)
 # Copyright (c) Imagination Technologies Limited.
 
 if(NOT PVR_PREBUILT_DEPENDENCIES)

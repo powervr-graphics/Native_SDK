@@ -405,6 +405,7 @@ bool ShellOS::init(DisplayAttributes& data)
 	else
 	{
 		_writePath = internalDataPath;
+		if (!_writePath.empty() && _writePath.back() != '/') { _writePath += '/'; }
 	}
 
 	_readPaths.clear();

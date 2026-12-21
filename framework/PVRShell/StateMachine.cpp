@@ -571,6 +571,9 @@ Result StateMachine::executeInitView()
 	Log(LogLevel::Debug, "StateMachine::executeInitView executing");
 
 	Result result = _shell->shellInitView();
+	// Even on failure initView may have created resources, so StateReady lets executeDown run executeReleaseView
+	// before the window/display is released
+	_currentState = StateReady;
 
 	if (result != Result::Success)
 	{
@@ -583,7 +586,6 @@ Result StateMachine::executeInitView()
 		return result;
 	}
 	if (_shellData.outputInfo) { _shell->showOutputInfo(); }
-	_currentState = StateReady;
 	_shellData.startTime = _shellData.timer.getElapsedMilliSecs();
 	return result;
 }
@@ -591,7 +593,10 @@ Result StateMachine::executeInitView()
 Result StateMachine::executeReleaseView()
 {
 	Log(LogLevel::Debug, "StateMachine::executeReleaseView executing");
+	// Keep the original failure (e.g. from initView) as the exit message if releaseView also fails
+	const std::string previousExitMessage = _shellData.exitMessage;
 	Result result = _shell->shellReleaseView();
+	if (!previousExitMessage.empty()) { _shellData.exitMessage = previousExitMessage; }
 	_shellData.forceReleaseInitView = false;
 
 	if (result != Result::Success)
@@ -726,10 +731,10 @@ void StateMachine::beginStdLogCapture()
 		Log(LogLevel::Error, "stderr redirect failed");
 		return;
 	}
-#else �
+#else
 	freopen(filename.c_str(), "w", stdout);
 	freopen(filename.c_str(), "a", stderr);
-#endif �
+#endif
 	Log(LogLevel::Information, "STDOUT/STDERR logging enabled: %s", filename.c_str());
 }
 

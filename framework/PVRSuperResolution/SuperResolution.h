@@ -41,6 +41,16 @@ public:
 	/// <param name="swapchainIndex">Index of the swapchain used byt he current frame update.</param>
 	virtual void frameUpdate(int swapchainIndex);
 
+	/// <summary>Method called from the client to request a dump of the next <paramref name="frameCount"/> frames'
+	/// shader inputs/outputs (forwarded to all the passes; passes that do not implement a dump ignore it).</summary>
+	/// <param name="frameCount">Number of consecutive frames to dump.</param>
+	/// <param name="rootDirectory">Root directory where the dump session is written.</param>
+	virtual void requestInputDump(uint32_t frameCount, const std::string& rootDirectory);
+
+	/// <summary>Method called from the client at the start of each frame to collect the dumped frames whose GPU
+	/// copies have completed and to write them to disk (forwarded to all the passes).</summary>
+	virtual void harvestInputDumps();
+
 	/// <summary>Destroy any possible resources allocated by the chosen SuperResolution method.
 	/// Important note: This method has to be called once all GPU tasks have finished, otherwise resources 
 	/// still in use might be destroy.</summary>
@@ -51,7 +61,7 @@ public:
 	PostProcessingMethod getMethod();
 
 	/// <summary>Standard destructor.</summary>
-	virtual ~SuperResolution() { shutdown(); }
+	virtual ~SuperResolution() { SuperResolution::shutdown(); }
 
 protected:
 	/// <summary>Helper function to decide whether a specific Vulkan texture format has alpha channel.</summary>

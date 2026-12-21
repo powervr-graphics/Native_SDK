@@ -22,7 +22,7 @@ public:
 	{}
 
 	/// <summary>Standard destructor.</summary>
-	virtual ~VulkanComputePostProcessingPass() { shutdown(); }
+	virtual ~VulkanComputePostProcessingPass() = default;
 
 protected:
 	/// <summary>Method to build descriptor set layouts used by each SuperResolution pass instance.</summary>

@@ -32,6 +32,7 @@ set(VULKAN_EXAMPLES
 	MatrixMultiplication
 	MultiSampling
 	Multithreading
+	NeuralSuperResolution
 	ParticleSystem
 	PipelineCache
 	PostProcessing

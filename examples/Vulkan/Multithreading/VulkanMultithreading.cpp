@@ -669,24 +669,24 @@ void VulkanMultithreading::recordMainCommandBuffer()
 	const pvrvk::ClearValue clearValues[] = { pvrvk::ClearValue(0.0f, 0.40f, .39f, 1.f), pvrvk::ClearValue(1.f, 0u) };
 	for (uint32_t i = 0; i < _swapchainLength; ++i)
 	{
-		pvrvk::CommandBuffer& cmdBuffers = _deviceResources->cmdBuffers[i];
-		cmdBuffers->begin();
-		pvr::utils::beginCommandBufferDebugLabel(_deviceResources->cmdBuffers[i], pvrvk::DebugUtilsLabel("MainRenderPassSwapchain" + std::to_string(i)));
-		cmdBuffers->beginRenderPass(_deviceResources->onScreenFramebuffer[i], pvrvk::Rect2D(0, 0, getWidth(), getHeight()), true, clearValues, ARRAY_SIZE(clearValues));
+		pvrvk::CommandBuffer& cmdBuffer = _deviceResources->cmdBuffers[i];
+		cmdBuffer->begin();
+		pvr::utils::beginCommandBufferDebugLabel(cmdBuffer, pvrvk::DebugUtilsLabel("MainRenderPassSwapchain" + std::to_string(i)));
+		cmdBuffer->beginRenderPass(_deviceResources->onScreenFramebuffer[i], pvrvk::Rect2D(0, 0, getWidth(), getHeight()), true, clearValues, ARRAY_SIZE(clearValues));
 		// enqueue the static states which wont be changed through out the frame
-		cmdBuffers->bindPipeline(_deviceResources->pipe);
-		cmdBuffers->bindDescriptorSet(pvrvk::PipelineBindPoint::e_GRAPHICS, _deviceResources->pipelayout, 0, _deviceResources->texDescSet, 0);
-		cmdBuffers->bindDescriptorSet(pvrvk::PipelineBindPoint::e_GRAPHICS, _deviceResources->pipelayout, 1, _deviceResources->uboDescSet[i]);
-		drawMesh(cmdBuffers, 0);
+		cmdBuffer->bindPipeline(_deviceResources->pipe);
+		cmdBuffer->bindDescriptorSet(pvrvk::PipelineBindPoint::e_GRAPHICS, _deviceResources->pipelayout, 0, _deviceResources->texDescSet, 0);
+		cmdBuffer->bindDescriptorSet(pvrvk::PipelineBindPoint::e_GRAPHICS, _deviceResources->pipelayout, 1, _deviceResources->uboDescSet[i]);
+		drawMesh(cmdBuffer, 0);
 
 		// record the uirenderer commands
-		_deviceResources->uiRenderer.beginRendering(cmdBuffers);
+		_deviceResources->uiRenderer.beginRendering(cmdBuffer);
 		_deviceResources->uiRenderer.getDefaultTitle()->render();
 		_deviceResources->uiRenderer.getSdkLogo()->render();
 		_deviceResources->uiRenderer.endRendering();
-		cmdBuffers->endRenderPass();
-		pvr::utils::endCommandBufferDebugLabel(_deviceResources->cmdBuffers[i]);
-		cmdBuffers->end();
+		cmdBuffer->endRenderPass();
+		pvr::utils::endCommandBufferDebugLabel(cmdBuffer);
+		cmdBuffer->end();
 	}
 }
 
@@ -697,26 +697,26 @@ void VulkanMultithreading::recordLoadingCommandBuffer()
 
 	for (uint32_t i = 0; i < _swapchainLength; ++i)
 	{
-		pvrvk::CommandBuffer& cmdBuffers = _deviceResources->loadingTextCmdBuffer[i];
-		cmdBuffers->begin();
+		pvrvk::CommandBuffer& cmdBuffer = _deviceResources->loadingTextCmdBuffer[i];
+		cmdBuffer->begin();
 
-		pvr::utils::beginCommandBufferDebugLabel(_deviceResources->loadingTextCmdBuffer[i], pvrvk::DebugUtilsLabel("LoadingTextPassSwapchain" + std::to_string(i)));
+		pvr::utils::beginCommandBufferDebugLabel(cmdBuffer, pvrvk::DebugUtilsLabel("LoadingTextPassSwapchain" + std::to_string(i)));
 
-		cmdBuffers->beginRenderPass(_deviceResources->onScreenFramebuffer[i], true, clearColor, ARRAY_SIZE(clearColor));
+		cmdBuffer->beginRenderPass(_deviceResources->onScreenFramebuffer[i], true, clearColor, ARRAY_SIZE(clearColor));
 
 		_deviceResources->loadingText[i] = _deviceResources->uiRenderer.createText("Loading...");
 		_deviceResources->loadingText[i]->commitUpdates();
 
 		// record the uirenderer commands
-		_deviceResources->uiRenderer.beginRendering(cmdBuffers);
+		_deviceResources->uiRenderer.beginRendering(cmdBuffer);
 		_deviceResources->uiRenderer.getDefaultTitle()->render();
 		_deviceResources->uiRenderer.getSdkLogo()->render();
 		_deviceResources->loadingText[i]->render();
 		_deviceResources->uiRenderer.endRendering();
 
-		cmdBuffers->endRenderPass();
-		pvr::utils::endCommandBufferDebugLabel(_deviceResources->loadingTextCmdBuffer[i]);
-		cmdBuffers->end();
+		cmdBuffer->endRenderPass();
+		pvr::utils::endCommandBufferDebugLabel(cmdBuffer);
+		cmdBuffer->end();
 	}
 }
 

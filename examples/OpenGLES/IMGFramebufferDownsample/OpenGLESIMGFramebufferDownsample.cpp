@@ -355,6 +355,9 @@ pvr::Result OpenGLESIMGFramebufferDownsample::releaseView()
 	if (_BlitShaderProgram.handle) gl::DeleteProgram(_BlitShaderProgram.handle);
 	if (_HalfAndHalfShaderProgram.handle) gl::DeleteProgram(_HalfAndHalfShaderProgram.handle);
 
+	_triVbo = _fullTex = _halfTex = _depthTexture = _downsampleFBO = 0;
+	_ShaderProgram.handle = _BlitShaderProgram.handle = _HalfAndHalfShaderProgram.handle = 0;
+	_context.reset();
 	return pvr::Result::Success;
 }
 

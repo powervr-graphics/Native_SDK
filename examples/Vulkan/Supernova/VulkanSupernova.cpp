@@ -51,7 +51,7 @@ namespace UIText {
 const char NoAntialiasing[] = "No Anti Aliasing";
 const char SupernovaV1Mode1X[] = "Supernova V1 Mode 1X";
 const char SupernovaV1Mode2X[] = "Supernova V1 Mode 2X";
-const char MentisSpatialUpscaler[] = "Mentis spatial upscaler";
+const char NeuralSuperResolutionSpatialUpscaler[] = "Neural Super Resolution spatial upscaler";
 } // namespace UIText
 
 /// <summary>Shader Source Files.</summary>
@@ -151,8 +151,8 @@ struct DeviceResources
 	/// <summary>Vector with the fences used in the command buffer submit done each frame which contains all the commands for the current frame. It is waited for at the beginning of each frame, after after the next swap chain image is acquired with _imageAcquiredSemaphores (one element in this vector per swap chain image).</summary>
 	std::vector<pvrvk::Fence> perFrameResourcesFences;
 
-	/// <summary>Vector with the fences used in the command buffer submit done each frame for the Mentis upscaler, when a blit is performed from the upscaled image in offscreenDepthAttachmentImageViewFullSize to the swapchain image.</summary>
-	std::vector<pvrvk::Fence> vectorMentisBlitCommandBufferFence;
+	/// <summary>Vector with the fences used in the command buffer submit done each frame for the Neural Super Resolution upscaler, when a blit is performed from the upscaled image in offscreenDepthAttachmentImageViewFullSize to the swapchain image.</summary>
+	std::vector<pvrvk::Fence> vectorNeuralSuperResolutionBlitCommandBufferFence;
 
 	/// <summary>Vertex buffer object with the scene element geometry.</summary>
 	std::vector<pvrvk::Buffer> sceneVertexBuffer;
@@ -246,7 +246,7 @@ struct DeviceResources
 
 		for (uint32_t i = 0; i < l; ++i)
 		{
-			if (vectorMentisBlitCommandBufferFence[i]) { vectorMentisBlitCommandBufferFence[i]->wait(); }
+			if (vectorNeuralSuperResolutionBlitCommandBufferFence[i]) { vectorNeuralSuperResolutionBlitCommandBufferFence[i]->wait(); }
 		}
 
 		if (supernovaV1Mode1X != nullptr)
@@ -489,7 +489,7 @@ private:
 	/// <summary>Whether to show the UI renderer text.</summary>
 	bool _showUIRendererText = true;
 
-	/// <summary>In case the Mentis upscaling technique is selected through command line as the current one when running the application, the swapchain images need to be transitioned from VK_IMAGE_LAYOUT_UNDEFINED to VK_IMAGE_LAYOUT_PRESENT_SRC_KHR.</summary>
+	/// <summary>In case the Neural Super Resolution upscaling technique is selected through command line as the current one when running the application, the swapchain images need to be transitioned from VK_IMAGE_LAYOUT_UNDEFINED to VK_IMAGE_LAYOUT_PRESENT_SRC_KHR.</summary>
 	bool _transitionSwapchainImageLayoutsToPresent = false;
 };
 
@@ -581,7 +581,7 @@ pvr::Result VulkanSupernova::initView()
 	_deviceResources->imageAcquiredSemaphores.resize(_swapchainLength);
 	_deviceResources->graphicsSemaphores.resize(_swapchainLength);
 	_deviceResources->perFrameResourcesFences.resize(_swapchainLength);
-	_deviceResources->vectorMentisBlitCommandBufferFence.resize(_swapchainLength);
+	_deviceResources->vectorNeuralSuperResolutionBlitCommandBufferFence.resize(_swapchainLength);
 
 	// create the command pool and the descriptor pool
 	_deviceResources->commandPool = _deviceResources->device->createCommandPool(
@@ -690,8 +690,8 @@ pvr::Result VulkanSupernova::initView()
 		_deviceResources->perFrameResourcesFences[i] = (_deviceResources->device->createFence(pvrvk::FenceCreateFlags::e_SIGNALED_BIT));
 		_deviceResources->perFrameResourcesFences[i]->setObjectName("FenceSwapchain" + std::to_string(i));
 
-		_deviceResources->vectorMentisBlitCommandBufferFence[i] = (_deviceResources->device->createFence(pvrvk::FenceCreateFlags::e_SIGNALED_BIT));
-		_deviceResources->vectorMentisBlitCommandBufferFence[i]->setObjectName("FenceBlit" + std::to_string(i));
+		_deviceResources->vectorNeuralSuperResolutionBlitCommandBufferFence[i] = (_deviceResources->device->createFence(pvrvk::FenceCreateFlags::e_SIGNALED_BIT));
+		_deviceResources->vectorNeuralSuperResolutionBlitCommandBufferFence[i]->setObjectName("FenceBlit" + std::to_string(i));
 	}
 
 	initializeComandBuffers();

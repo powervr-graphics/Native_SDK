@@ -655,26 +655,26 @@ pvr::Result VulkanIntroducingPVRVk::renderFrame()
 	// engine has relinquished control of the image. Only after this can the swapchain be safely modified.
 
 	// A high level overview for rendering and presenting an image to the screen is as follows:
-	// 1). Wait for the per frame resources fence to become signalled meaning the resources/command buffers for the current virtual frame are finished with.
-	// 2). Acquire a presentable image from the presentation engine. The index of the next image into which to render will be returned.
+	// 1). Acquire a presentable image from the presentation engine. The index of the next image into which to render will be returned.
+	// 2). Wait for the per frame resources fence to become signalled meaning the resources/command buffers for the current virtual frame are finished with.
 	// 3). Render the image (update variables, vkQueueSubmit). We are using per swapchain pre-recorded command buffers so we only need to submit them on each frame.
 	// 4). Present the acquired and now rendered image. Presenting an image returns ownership of the image back to the presentation engine.
 	// 5). Increment (and wrap) the virtual frame index
 
 	//
-	// 1). Wait for the per frame resources fence to have been signalled meaning the resources/command buffers for the current virtual frame are finished with.
-	//
-	// Wait for the command buffer from swapChainLength frames ago to be finished with.
-	_deviceResources->perFrameResourcesFences[_currentFrameIndex]->wait();
-	_deviceResources->perFrameResourcesFences[_currentFrameIndex]->reset();
-
-	//
-	// 2). Acquire a presentable image from the presentation engine. The index of the next image into which to render will be returned.
+	// 1). Acquire a presentable image from the presentation engine. The index of the next image into which to render will be returned.
 	//
 	// The order in which images are acquired is implementation-dependent, and may be different than the order the images were presented
 	_deviceResources->swapchain->acquireNextImage(uint64_t(-1), _deviceResources->imageAcquireSemaphores[_currentFrameIndex]);
 
 	const uint32_t swapchainIndex = _deviceResources->swapchain->getSwapchainIndex();
+
+	//
+	// 2). Wait for the per frame resources fence to become signalled meaning the resources/command buffers for the current virtual frame are finished with.
+	//
+	// Wait for the command buffer from swapChainLength frames ago to be finished with.
+	_deviceResources->perFrameResourcesFences[swapchainIndex]->wait();
+	_deviceResources->perFrameResourcesFences[swapchainIndex]->reset();
 
 	// Update the model view projection buffer data
 	{
@@ -714,14 +714,14 @@ pvr::Result VulkanIntroducingPVRVk::renderFrame()
 	// The queue submission will signal the corresponding per frame command buffer fence.
 	pvrvk::SubmitInfo submitInfo;
 	pvrvk::PipelineStageFlags pipeWaitStageFlags = pvrvk::PipelineStageFlags::e_COLOR_ATTACHMENT_OUTPUT_BIT;
-	submitInfo.commandBuffers = &_deviceResources->cmdBuffers[_deviceResources->swapchain->getSwapchainIndex()];
+	submitInfo.commandBuffers = &_deviceResources->cmdBuffers[swapchainIndex];
 	submitInfo.numCommandBuffers = 1;
 	submitInfo.waitSemaphores = &_deviceResources->imageAcquireSemaphores[_currentFrameIndex];
 	submitInfo.numWaitSemaphores = 1;
 	submitInfo.signalSemaphores = &_deviceResources->presentationSemaphores[_currentFrameIndex];
 	submitInfo.numSignalSemaphores = 1;
 	submitInfo.waitDstStageMask = &pipeWaitStageFlags;
-	_deviceResources->queue->submit(&submitInfo, 1, _deviceResources->perFrameResourcesFences[_deviceResources->swapchain->getSwapchainIndex()]);
+	_deviceResources->queue->submit(&submitInfo, 1, _deviceResources->perFrameResourcesFences[swapchainIndex]);
 
 	//
 	// 4). Present the acquired and now rendered image. Presenting an image returns ownership of the image back to the presentation engine.
@@ -733,7 +733,7 @@ pvr::Result VulkanIntroducingPVRVk::renderFrame()
 	presentInfo.numSwapchains = 1;
 	presentInfo.waitSemaphores = &_deviceResources->presentationSemaphores[_currentFrameIndex];
 	presentInfo.numWaitSemaphores = 1;
-	presentInfo.imageIndices = &_deviceResources->swapchain->getSwapchainIndex();
+	presentInfo.imageIndices = &swapchainIndex;
 	_deviceResources->queue->present(presentInfo);
 
 	//

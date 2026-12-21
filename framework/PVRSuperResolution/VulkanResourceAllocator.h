@@ -22,9 +22,7 @@ namespace pvr {
 template<class VulkanAPIFunctionPointer, class VulkanObject>
 void destroyVulkanObject(VkDevice device, VulkanAPIFunctionPointer functionPointer, VulkanObject object)
 {
-	assertCondition((object != VK_NULL_HANDLE), "ERROR: Object provided is VK_NULL_HANDLE in destroyVulkanObject");
-
-	functionPointer(device, object, nullptr);
+	if (object != VK_NULL_HANDLE) { functionPointer(device, object, nullptr); }
 }
 
 /// <summary>Helper function to destroy Vulkan objects in a vector.</summary>
@@ -36,8 +34,7 @@ void destroyVulkanObjectVector(VkDevice device, VulkanAPIFunctionPointer functio
 {
 	for (size_t i = 0; i < vectorObject.size(); ++i)
 	{
-		assertCondition((vectorObject[i] != VK_NULL_HANDLE), "ERROR: Object provided is VK_NULL_HANDLE in destroyVulkanObjectVector");
-		functionPointer(device, vectorObject[i], nullptr);
+		if (vectorObject[i] != VK_NULL_HANDLE) { functionPointer(device, vectorObject[i], nullptr); }
 	}
 }
 
@@ -52,8 +49,7 @@ void destroyVulkanObjectVectorOfVectors(VkDevice device, VulkanAPIFunctionPointe
 	{
 		for (size_t j = 0; j < vectorVectorObject[i].size(); ++j)
 		{
-			assertCondition((vectorVectorObject[i][j] != VK_NULL_HANDLE), "ERROR: Object provided is VK_NULL_HANDLE in destroyVulkanObjectVectorOfVectors");
-			functionPointer(device, vectorVectorObject[i][j], nullptr);
+			if (vectorVectorObject[i][j] != VK_NULL_HANDLE) { functionPointer(device, vectorVectorObject[i][j], nullptr); }
 		}
 	}
 }

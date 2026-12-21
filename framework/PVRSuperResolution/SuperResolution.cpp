@@ -14,6 +14,7 @@
 #include "SupernovaV1Mode1XPass.h"
 #include "SupernovaV1Mode2XPassUpscale.h"
 #include "SupernovaV1Mode2XPassOutput.h"
+#include "NeuralSuperResolution.h"
 #include "Log.h"
 #include "FileIO.h"
 
@@ -68,6 +69,15 @@ DynamicMap* SuperResolution::init(const VulkanInitializationData& initialization
 
 		break;
 	}
+	case PostProcessingMethod::NeuralSuperResolution: {
+		// Neural Super Resolution spatial upscaler
+		VulkanComputePostProcessingPass* vulkanComputePass = new NeuralSuperResolution(PostprocessingPassOrder::SinglePass, PostProcessingMethod::NeuralSuperResolution);
+		vulkanComputePass->setDynamicMap(&_dynamicMap);
+		vulkanComputePass->init(initializationData);
+
+		_vectorPass.push_back(vulkanComputePass);
+		break;
+	}
 	default:
 	{
 		assertCondition(false, "ERROR: Not recognized SuperResolution method");
@@ -104,6 +114,22 @@ void SuperResolution::frameUpdate(int swapchainIndex)
 		}
 
 		_vectorPass[i]->frameUpdate(swapchainIndex);
+	}
+}
+
+void SuperResolution::requestInputDump(uint32_t frameCount, const std::string& rootDirectory)
+{
+	for (size_t i = 0; i < _vectorPass.size(); ++i)
+	{
+		_vectorPass[i]->requestInputDump(frameCount, rootDirectory);
+	}
+}
+
+void SuperResolution::harvestInputDumps()
+{
+	for (size_t i = 0; i < _vectorPass.size(); ++i)
+	{
+		_vectorPass[i]->harvestInputDumps();
 	}
 }
 

@@ -61,6 +61,9 @@ externalNativeBuild {
 
 	// Add to this list files that will need to be read at runtime here: Textures, shaders, text files etc.
 	FileCollection assetFiles = files(
+	"${project.projectDir}/../countCells.csh.spv",
+	"${project.projectDir}/../prefixSum.csh.spv",
+	"${project.projectDir}/../scatterParticles.csh.spv",
 	"${project.projectDir}/../densityPressureUpdate.csh.spv",
 	"${project.projectDir}/../accelerationUpdate.csh.spv",
 	"${project.projectDir}/../positionUpdate.csh.spv",

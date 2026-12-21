@@ -35,7 +35,7 @@ public:
 	virtual void recordCommands(VkCommandBuffer commandBuffer, uint32_t commandBufferIndex);
 
 	/// <summary>Standard destructor.</summary>
-	virtual ~VulkanGraphicsPostProcessingPass() { shutdown(); }
+	virtual ~VulkanGraphicsPostProcessingPass() = default;
 
 	/// <summary>Build _numberCommandBuffer internal framebuffers in _vectorRGBAToYUVAFramebuffer used by each SuperResolution method.</summary>
 	/// <param name="renderPass">Handle to the Vulkan render pass object used in the framebuffers.</param>

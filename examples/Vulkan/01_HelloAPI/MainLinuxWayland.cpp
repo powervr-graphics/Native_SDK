@@ -164,11 +164,20 @@ void releaseWaylandConnection(VulkanHelloAPI& vulkanExample)
 	xdg_wm_base_destroy(vulkanExample.surfaceData.xdgShell);
 	xdg_toplevel_destroy(vulkanExample.surfaceData.xdgToplevel);
 	wl_surface_destroy(vulkanExample.surfaceData.surface);
-	if (vulkanExample.surfaceData.wlPointer) { wl_pointer_destroy(vulkanExample.surfaceData.wlPointer); }
-	wl_seat_destroy(vulkanExample.surfaceData.wlSeat);
+	if (vulkanExample.surfaceData.wlPointer) { 
+		wl_pointer_destroy(vulkanExample.surfaceData.wlPointer);
+		vulkanExample.surfaceData.wlPointer = nullptr;
+	 }
+	if (vulkanExample.surfaceData.wlSeat) {
+		wl_seat_destroy(vulkanExample.surfaceData.wlSeat);
+		vulkanExample.surfaceData.wlSeat = nullptr;
+	}
 	wl_compositor_destroy(vulkanExample.surfaceData.wlCompositor);
+	vulkanExample.surfaceData.wlCompositor = nullptr;
 	wl_registry_destroy(vulkanExample.surfaceData.wlRegistry);
+	vulkanExample.surfaceData.wlRegistry = nullptr;
 	wl_display_disconnect(vulkanExample.surfaceData.display);
+	vulkanExample.surfaceData.display = nullptr;
 }
 
 int main(int /*argc*/, char** /*argv*/)

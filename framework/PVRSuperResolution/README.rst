@@ -4,8 +4,7 @@ PVRSuperResolution
 Overview
 --------
 PVRSuperResolution library brings to the SDK a set of postprocessing techniques focused on sharpening and upscaling (both spatial and temporal). It implements the techiques below:
-  - Mentis Vulkan sharpener.
-  - Mentis Vulkan spatial upscaler.
+  - Neural Super Resolution Vulkan spatial upscaler.
 
 This techniques can be called from an application, and will perform the sharpening / upscaling on the input images provided, storing the results in the output image provided. This library is self-contained and does not have dependencies from other libraries in the PowerVR framework.
 
@@ -22,7 +21,7 @@ All techniques follow the same approach:
         - ``PostProcessingMethod::SupernovaV1Mode1X`` will add to ``SuperResolution::_vectorPass`` instances of SupernovaYUVAConversionPass and SupernovaV1Mode1XPass.
         - ``PostProcessingMethod::SupernovaV1Mode2X`` will add to ``SuperResolution::_vectorPass`` instances of SupernovaYUVAConversionPass, SupernovaV1Mode2XPassUpscale and SupernovaV1Mode2XPassOutput.
         
-- For Vulkan API based techniques (Mentis Vulkan sharpener and Mentis Vulkan spatial upscaler), the application using call to ``SuperResolution::recordCommands(VkCommandBuffer commandBuffer, uint32_t commandBufferIndex)`` will record the commands the technique requires for the command buffer and command buffer index given as parameter.
+- For the Neural Super Resolution Vulkan upscaler, the application using call to ``SuperResolution::recordCommands(VkCommandBuffer commandBuffer, uint32_t commandBufferIndex)`` will record the commands the technique requires for the command buffer and command buffer index given as parameter.
     - The commandBufferIndex usually matches one of the possible swapchain indices (if there are three swapchain images, commandBufferIndex will take values in {0, 1, 2}). The number of command buffer indices is specified to the PVRSuperResolution technique at initialization time in the ``SuperResolution::init`` method, in the ``VulkanInitializationData::numberCommandBuffer`` field.
     - The command buffer provided by the application using the PVRSuperResolution library in this ``SuperResolution::recordCommands`` call will contain the commands for the technique, ready to be submitted to the corresponding queue (which is also provided at init time through ``VulkanInitializationData::queue`` and ``VulkanInitializationData::queueFamilyIndex``).
     - Before each frame update, and in the case the PVRSuperResolution technique requires any per-frame updates, the application using the PVRSuperResolution library will use a ``pvr::DynamicMap`` variable (declared by the application and provided at init time to PVRSuperResolution in ``VulkanInitializationData::dynamicMap``) to update any values required by the technique being used. Once the values in the ``pvr::DynamicMap`` variable are updated, then a call to ``SuperResolution::frameUpdate(int swapchainIndex)`` to notify the ``PVRSuperResolution`` is required, which will do the corresponding internal operations to update the provided values.
@@ -181,7 +180,7 @@ The Vulkan SDK sample ``Supernova`` implements this technique from the PVRSuperR
         }
         case SupernovaTechnique::MENTIS_SPATIAL_UPSCALER: {
             submitMentisOpenCLUpscalerCommands();
-            _deviceResources->vectorMentisBlitCommandBufferFence[_swapchainIndex]->wait();
+            _deviceResources->vectorNeuralSuperResolutionBlitCommandBufferFence[_swapchainIndex]->wait();
             break;
         }
         default: {
@@ -639,7 +638,7 @@ The Vulkan SDK sample ``Supernova`` implements this technique from the PVRSuperR
         }
         case SupernovaTechnique::MENTIS_SPATIAL_UPSCALER: {
             submitMentisOpenCLUpscalerCommands();
-            _deviceResources->vectorMentisBlitCommandBufferFence[_swapchainIndex]->wait();
+            _deviceResources->vectorNeuralSuperResolutionBlitCommandBufferFence[_swapchainIndex]->wait();
             break;
         }
         default: {

@@ -683,11 +683,21 @@ pvr::Result VulkanGnomeHorde::initView()
 
 	//--------------------
 	// Create the DescriptorPool
+	constexpr auto numCombinedImageSamplers = 9;
+	
+	constexpr auto numPerObjectDynamicUniformBuffers = 1;
+	const auto numPerFrameDynamicUniformBuffers = 1 * _swapchainLength;
+	const auto numDynamicUniformBuffers = numPerObjectDynamicUniformBuffers + numPerFrameDynamicUniformBuffers;
+
+	constexpr auto numUniformBuffers = 1;
+
+	const auto maxDescriptorSets = static_cast<uint16_t>(numCombinedImageSamplers + numDynamicUniformBuffers + numUniformBuffers); 
+
 	_deviceResources->descriptorPool = _deviceResources->device->createDescriptorPool(pvrvk::DescriptorPoolCreateInfo()
-																						  .addDescriptorInfo(pvrvk::DescriptorType::e_COMBINED_IMAGE_SAMPLER, static_cast<uint16_t>(8 * _swapchainLength))
-																						  .addDescriptorInfo(pvrvk::DescriptorType::e_UNIFORM_BUFFER_DYNAMIC, static_cast<uint16_t>(8 * _swapchainLength))
-																						  .addDescriptorInfo(pvrvk::DescriptorType::e_UNIFORM_BUFFER, static_cast<uint16_t>(8 * _swapchainLength))
-																						  .setMaxDescriptorSets(static_cast<uint16_t>(8 * _swapchainLength)));
+																						  .addDescriptorInfo(pvrvk::DescriptorType::e_COMBINED_IMAGE_SAMPLER, static_cast<uint16_t>(numCombinedImageSamplers))
+																						  .addDescriptorInfo(pvrvk::DescriptorType::e_UNIFORM_BUFFER_DYNAMIC, static_cast<uint16_t>(numDynamicUniformBuffers))
+																						  .addDescriptorInfo(pvrvk::DescriptorType::e_UNIFORM_BUFFER, numUniformBuffers)
+																						  .setMaxDescriptorSets(maxDescriptorSets));
 
 	_deviceResources->descriptorPool->setObjectName("DescriptorPool");
 

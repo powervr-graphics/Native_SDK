@@ -1,4 +1,5 @@
-cmake_minimum_required(VERSION 3.10)
+cmake_minimum_required(VERSION 3.22.1)
+project(pugixml_android)
 
 if(NOT PVR_PREBUILT_DEPENDENCIES)
 	include(../Common.cmake)
@@ -21,7 +22,7 @@ if(NOT PVR_PREBUILT_DEPENDENCIES)
 	set_target_properties(pugixml PROPERTIES CXX_STANDARD 14)
 
 	# Export pugixml from the build tree for use by other projects
-	export(EXPORT pugixml-config FILE "${CMAKE_CURRENT_BINARY_DIR}/build/pugixmlConfig.cmake")
+	export(EXPORT pugixml-config FILE "${CMAKE_CURRENT_BINARY_DIR}/build/pugixmlTargets.cmake")
 	# build tree package config
 	file(COPY pugixmlConfig.cmake.in DESTINATION "${CMAKE_CURRENT_BINARY_DIR}${CMAKE_FILES_DIRECTORY}/build/" NO_SOURCE_PERMISSIONS)
 	configure_file("${CMAKE_CURRENT_BINARY_DIR}${CMAKE_FILES_DIRECTORY}/build/pugixmlConfig.cmake.in" "${CMAKE_CURRENT_BINARY_DIR}/build/pugixmlConfig.cmake" COPYONLY)

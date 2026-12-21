@@ -20,6 +20,7 @@ set(PVRSuperResolution_HEADERS
 	FileIO.h
 	Log.h
 	MathUtil.h
+	NeuralSuperResolution.h
 	PostProcessingInitializationData.h
 	PostProcessingPass.h
 	SupernovaV1Mode1XPass.h
@@ -38,6 +39,7 @@ set(PVRSuperResolution_SRC
 	FileIO.cpp
 	Log.cpp
 	MathUtil.cpp
+	NeuralSuperResolution.cpp
 	SuperResolution.cpp
 	SupernovaV1Mode1XPass.cpp
 	SupernovaV1Mode2XPassUpscale.cpp

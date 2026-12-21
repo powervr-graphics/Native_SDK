@@ -687,8 +687,15 @@ void releaseWaylandConnection()
 	xdg_toplevel_destroy(xdgToplevel);
 	xdg_surface_destroy(xdgShellSurface);
 	wl_surface_destroy(wlSurface);
-	if (wlPointer) { wl_pointer_destroy(wlPointer); }
-	wl_seat_destroy(wlSeat);
+	if (wlPointer) {
+		wl_pointer_destroy(wlPointer); 
+		wlPointer = nullptr;
+	}
+	if (wlSeat)
+	{
+		wl_seat_destroy(wlSeat);
+		wlSeat = nullptr;
+	}
 	xdg_wm_base_destroy(xdgShell);
 	wl_compositor_destroy(wlCompositor);
 	wl_registry_destroy(wlRegistry);

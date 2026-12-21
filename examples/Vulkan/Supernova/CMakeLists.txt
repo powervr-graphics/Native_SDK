@@ -40,6 +40,13 @@ add_assets_to_target(VulkanSupernova
 		Marble.pvr
 		Marble_astc.pvr)
 
+add_assets_to_target(VulkanSupernova
+	SOURCE_GROUP "assets" 
+	ASSET_FOLDER ${ASSET_FOLDER} 
+	BASE_PATH ${CMAKE_CURRENT_SOURCE_DIR}/../../../framework/PVRSuperResolution
+	FILE_LIST 
+		test.cl)
+
 ### Shaders that need to be compiled to SpirV (Vulkan) ###
 # During build time, glslangvalidator will be called to create a "<shadername.extension>.spv" file
 add_spirv_shaders_to_target(VulkanSupernova 

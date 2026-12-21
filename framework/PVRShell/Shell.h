@@ -401,7 +401,8 @@ protected:
 	/// objects as they will be invalid afterwards. In simple applications where all objects are created in initView,
 	/// it should release all objects acquired in initView. This callback will be called when the application is
 	/// exiting, but not only then - losing (and later re-acquiring) the Graphics Context will lead to this callback
-	/// being fired, followed by an initView callback, renderFrame etc.</remarks>
+	/// being fired, followed by an initView callback, renderFrame etc. It is also called if initView fails, so
+	/// implementations must safely release resources after partial initialization</remarks>
 	virtual Result releaseView() = 0;
 
 	/// <summary>IMPLEMENT THIS FUNCTION IN YOUR APPLICATION CLASS. This event represents application exit.</summary>

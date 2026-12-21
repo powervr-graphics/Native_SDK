@@ -2547,7 +2547,10 @@ pvr::Result OpenGLESPostProcessing::renderFrame()
 
 /// <summary>Code in releaseView() will be called by Shell when the application quits or before a change in the rendering context.</summary>
 /// <returns>Result::Success if no error occurred.</returns>
-pvr::Result OpenGLESPostProcessing::releaseView() { return pvr::Result::Success; }
+pvr::Result OpenGLESPostProcessing::releaseView() {
+	_uiRenderer.release();
+	_context.reset();
+	return pvr::Result::Success; }
 
 /// <summary>Code in quitApplication() will be called by Shell once per run, just before exiting the program.
 /// quitApplication() will not be called every time the rendering context is lost, only before application exit.</summary>

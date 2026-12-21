@@ -48,7 +48,7 @@ public:
 	virtual void shutdown();
 
 	/// <summary>Standard destructor.</summary>
-	virtual ~VulkanPostProcessingPass() { shutdown(); }
+	virtual ~VulkanPostProcessingPass() { VulkanPostProcessingPass::shutdown(); }
 
 	/// <summary>Build a descriptor pool to allocate descriptor sets from.</summary>
 	virtual void buildDescriptorPool() {}
@@ -230,6 +230,9 @@ protected:
 
 	/// <summary>Helper to allocate Vulkan resources.</summary>
 	VulkanResourceAllocator _vulkanResourceAllocator;
+
+	/// <summary>Whether shutdown has already released this pass's Vulkan resources.</summary>
+	bool _isShutdown{ false };
 };
 
 } // namespace pvr

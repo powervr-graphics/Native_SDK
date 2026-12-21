@@ -31,62 +31,178 @@ allprojects {
             mavenCentral()
         }
     }
+    tasks.withType(JavaCompile).configureEach {
+        options.compilerArgs << "-Xlint:-options"
+    }
 }
 
-// Definitive, centralized fix for the native build race condition.
-gradle.projectsEvaluated {
-    rootProject.allprojects { project ->
-        def isApp = project.plugins.hasPlugin('com.android.application')
-        def isLib = project.plugins.hasPlugin('com.android.library')
+subprojects {
+    plugins.withId('com.android.library') {
+        android {
+            compileSdk = 35
+            ndkVersion = "29.0.14206865"
+            defaultConfig {
+                minSdk = 24
+                targetSdk = 35
+                ndk {
+                    abiFilters project.hasProperty("ANDROID_ABI") ? project.property("ANDROID_ABI").replace(" ", "").split(",") : ["arm64-v8a"]
+                }
+            }
+            externalNativeBuild {
+                cmake {
+                    version = "3.22.1+"
+                }
+            }
+            compileOptions {
+                sourceCompatibility JavaVersion.VERSION_17
+                targetCompatibility JavaVersion.VERSION_17
+            }
+        }
+    }
+    plugins.withId('com.android.application') {
+        def keystorePropertiesFile = rootProject.file("../keystore.properties")
+        def keystoreProperties = new Properties()
+        def hasValidKeystore = false
 
-        // Check if it's a native Android project (app or library) that uses CMake.
-        if ((isApp || isLib) && project.android.externalNativeBuild.cmake.path != null) {
+        if (keystorePropertiesFile.exists()) {
+            keystoreProperties.load(new FileInputStream(keystorePropertiesFile))
+            hasValidKeystore = keystoreProperties.containsKey('storeFile') &&
+                               keystoreProperties.containsKey('storePassword') &&
+                               keystoreProperties.containsKey('keyAlias') &&
+                               keystoreProperties.containsKey('keyPassword')
+        }
 
-            // Get all project dependencies from 'implementation' and 'api' configurations.
-            def dependencies = []
-            def implDeps = project.configurations.findByName("implementation")?.getDependencies()?.withType(org.gradle.api.artifacts.ProjectDependency)
-            if (implDeps) dependencies.addAll(implDeps)
-
-            def apiDeps = project.configurations.findByName("api")?.getDependencies()?.withType(org.gradle.api.artifacts.ProjectDependency)
-            if (apiDeps) dependencies.addAll(apiDeps)
-
-            if (!dependencies.isEmpty()) {
-                project.tasks.matching { it.name.startsWith('configureCMake') }.configureEach { configureTask ->
-                    def suffix = configureTask.name.substring('configureCMake'.length())
-                    
-                    dependencies.each { dep ->
-                        def depProject = dep.dependencyProject
-                        def isNativeDependency = (depProject.plugins.hasPlugin('com.android.application') || depProject.plugins.hasPlugin('com.android.library')) &&
-                                depProject.android.externalNativeBuild.cmake.path != null
-                        
-                        if (isNativeDependency) {
-                            def depTaskName = "configureCMake${suffix}"
-                            configureTask.dependsOn("${depProject.path}:${depTaskName}")
-                        }
+        android {
+            compileSdk = 35
+            ndkVersion = "29.0.14206865"
+            defaultConfig {
+                minSdk = 24
+                targetSdk = 35
+                ndk {
+                    abiFilters project.hasProperty("ANDROID_ABI") ? project.property("ANDROID_ABI").replace(" ", "").split(",") : ["arm64-v8a"]
+                }
+            }
+            externalNativeBuild {
+                cmake {
+                    version = "3.22.1+"
+                }
+            }
+            compileOptions {
+                sourceCompatibility JavaVersion.VERSION_17
+                targetCompatibility JavaVersion.VERSION_17
+            }
+            signingConfigs {
+                release {
+                    if (hasValidKeystore) {
+                        storeFile file(keystoreProperties['storeFile'])
+                        storePassword keystoreProperties['storePassword']
+                        keyAlias keystoreProperties['keyAlias']
+                        keyPassword keystoreProperties['keyPassword']
                     }
                 }
-                
-                project.tasks.matching { it.name.startsWith('buildCMake') }.configureEach { buildTask ->
-                    // extract variant name (Debug or RelWithDebInfo)
-                    def variantName = ""
-                    if (buildTask.name.contains("Debug")) variantName = "Debug"
-                    else if (buildTask.name.contains("RelWithDebInfo")) variantName = "RelWithDebInfo"
-                    else if (buildTask.name.contains("Release")) variantName = "Release"
-                    
-                    if (variantName != "") {
-                        dependencies.each { dep ->
-                            def depProject = dep.dependencyProject
-                            def isNativeDependency = (depProject.plugins.hasPlugin('com.android.application') || depProject.plugins.hasPlugin('com.android.library')) &&
-                                    depProject.android.externalNativeBuild.cmake.path != null
-                            
-                            if (isNativeDependency) {
-                                def depTaskName = "assemble${variantName}"
-                                buildTask.dependsOn("${depProject.path}:${depTaskName}")
-                            }
-                        }
+            }
+            buildTypes {
+                release {
+                    if (hasValidKeystore) {
+                        signingConfig signingConfigs.release
+                    } else {
+                        logger.warn("Warning: No valid keystore.properties found. Release build will not be signed with a release key.")
                     }
+                }
+            }
+        }
+
+        // Centralized logic for copying outputs to the bin folder
+        def binOutput = gradle.ext.has('PVR_BINARY_OUTPUT_DIR') ? gradle.ext.PVR_BINARY_OUTPUT_DIR : null
+        if (binOutput != null) {
+            project.tasks.register('copyToBinDebug', Copy) {
+                from "${project.layout.buildDirectory.get().asFile}/outputs/apk/debug"
+                into "${binOutput}"
+                include('*.apk')
+            }
+            project.tasks.register('copyToBinRelease', Copy) {
+                from "${project.layout.buildDirectory.get().asFile}/outputs/apk/release"
+                into "${binOutput}"
+                include('*.apk')
+                rename('(.*)-release.apk', '$1.apk')
+            }
+        }
+
+        project.tasks.whenTaskAdded { task ->
+            if (task.name == 'packageRelease' && binOutput != null) {
+                task.finalizedBy 'copyToBinRelease'
+            }
+            if (task.name == 'packageDebug' && binOutput != null) {
+                task.finalizedBy 'copyToBinDebug'
+            }
+            if (task.name == 'mergeReleaseAssets') {
+                def copyTask = project.tasks.findByName('copyAssetsRelease')
+                if (copyTask != null) task.dependsOn copyTask
+            }
+            if (task.name == 'mergeDebugAssets') {
+                def copyTask = project.tasks.findByName('copyAssetsDebug')
+                if (copyTask != null) task.dependsOn copyTask
+            }
+            if (task.name == 'generateReleaseLintVitalReportModel') {
+                def copyTask = project.tasks.findByName('copyAssetsRelease')
+                if (copyTask != null) task.dependsOn copyTask
+            }
+            if (task.name == 'lintVitalAnalyzeRelease') {
+                def copyTask = project.tasks.findByName('copyAssetsRelease')
+                if (copyTask != null) task.dependsOn copyTask
+            }
+            if (task.name == 'externalNativeBuildRelease') {
+                def copyTask = project.tasks.findByName('copyAssetsRelease')
+                if (copyTask != null) copyTask.dependsOn task
+            }
+            if (task.name == 'externalNativeBuildDebug') {
+                def copyTask = project.tasks.findByName('copyAssetsDebug')
+                if (copyTask != null) copyTask.dependsOn task
+            }
+        }
+    }
+}
+
+subprojects {
+    afterEvaluate { project ->
+        def deps = project.configurations.findByName("implementation")?.dependencies?.withType(org.gradle.api.artifacts.ProjectDependency) ?: []
+        if (deps.isEmpty()) return
+
+        project.tasks.matching { it.name.startsWith('buildCMake') }.configureEach { buildTask ->
+            def match = buildTask.name =~ /buildCMake(.*?)\[(.*?)\]/
+            if (match.find()) {
+                def variant = match.group(1)
+                def abi = match.group(2)
+                deps.each { dep ->
+                    def depProject = rootProject.project(dep.path)
+                    
+                    buildTask.dependsOn(depProject.tasks.matching { t ->
+                        t.name.startsWith("buildCMake${variant}[${abi}]")
+                    })
+                }
+            }
+        }
+
+        project.tasks.matching { it.name.startsWith('configureCMake') }.configureEach { configTask ->
+            def match = configTask.name =~ /configureCMake(.*?)\[(.*?)\]/
+            if (match.find()) {
+                def variant = match.group(1)
+                def abi = match.group(2)
+                deps.each { dep ->
+                    def depProject = rootProject.project(dep.path)
+                    
+                    configTask.dependsOn(depProject.tasks.matching { t ->
+                        t.name.startsWith("configureCMake${variant}[${abi}]")
+                    })
                 }
             }
         }
     }
 }
+
+apply plugin: 'idea'  
+idea {  
+    module {  
+        sourceDirs += file('../examples')  
+    }  
+} 

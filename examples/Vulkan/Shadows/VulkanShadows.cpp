@@ -30,6 +30,13 @@ const float g_EVSM4LightBleedReduction = 0.0001f;
 
 const uint32_t g_LocalWorkGroupSize = 8;
 
+// The application records/presents alternating between two rendering queues to pipeline frame submission
+const uint32_t g_NumRenderQueues = 2;
+// Hard, PCF Poisson Disk, PCF Optimised 2x2/3x3/5x5/7x7
+const uint32_t g_NumPCFTechniques = 6;
+// VSM, EVSM2, EVSM4 - each rendered via both a fragment-shader blur pass and a compute-shader blur pass
+const uint32_t g_NumVarianceTechniques = 3;
+
 // Shaders
 const char MeshVertShaderFileName[] = "MeshVertShader.vsh.spv";
 const char MeshNoShadowsFragShaderFileName[] = "MeshFragShader.fsh.spv";
@@ -1518,12 +1525,41 @@ pvr::Result VulkanShadows::initView()
 
 	_astcSupported = pvr::utils::isSupportedFormat(_deviceResources->device->getPhysicalDevice(), pvrvk::Format::e_ASTC_4x4_UNORM_BLOCK);
 
+	// The model is loaded up-front (rather than in createResources()) so that its material count is known before the
+	// descriptor pool is sized below - all of the descriptor sets in this application are allocated once at startup
+	// and are not re-allocated per-swapchain-image, so pool sizes must not scale with swapchain length.
+	_scene = pvr::assets::loadModel(*this, ModelFileName);
+
+	uint32_t numMaterialsWithTexture = 0;
+	for (uint32_t i = 0; i < _scene->getNumMaterials(); ++i)
+	{
+		if (_scene->getMaterial(i).defaultSemantics().getDiffuseTextureIndex() != static_cast<uint32_t>(-1)) { ++numMaterialsWithTexture; }
+	}
+
+	// Each PCF technique samples the shadow map once per render queue.
+	const uint32_t numPCFShadowMapSamplerSets = g_NumPCFTechniques * g_NumRenderQueues;
+	// Each variance technique is rendered via both a fragment-shader blur pass and a compute-shader blur pass,
+	// each of which samples the shadow map once per render queue.
+	const uint32_t numVSMShadowMapSamplerSets = g_NumVarianceTechniques * 2 * g_NumRenderQueues;
+	// Each variance technique's fragment blur pass ping-pongs between 2 images, per render queue.
+	const uint32_t numBlurFragmentSamplerSets = g_NumVarianceTechniques * g_NumRenderQueues * 2;
+	// Each variance technique's compute blur pass samples the input image once per render queue.
+	const uint32_t numBlurComputeSamplerSets = g_NumVarianceTechniques * g_NumRenderQueues;
+	// Each variance technique's compute blur pass writes to one storage image per render queue.
+	const uint32_t numBlurComputeStorageImageSets = g_NumVarianceTechniques * g_NumRenderQueues;
+	// The global UBO is bound via a single dynamically-offset descriptor set.
+	const uint32_t numUniformBufferDynamicSets = 1;
+
+	const uint32_t numCombinedImageSamplerSets =
+		numPCFShadowMapSamplerSets + numVSMShadowMapSamplerSets + numBlurFragmentSamplerSets + numBlurComputeSamplerSets + numMaterialsWithTexture;
+	const uint32_t numStorageImageSets = numBlurComputeStorageImageSets;
+	const uint32_t maxDescriptorSets = numCombinedImageSamplerSets + numStorageImageSets + numUniformBufferDynamicSets;
+
 	_deviceResources->descriptorPool = _deviceResources->device->createDescriptorPool(pvrvk::DescriptorPoolCreateInfo()
-																						  .addDescriptorInfo(pvrvk::DescriptorType::e_COMBINED_IMAGE_SAMPLER, static_cast<uint16_t>(32 * _swapchainLength))
-																						  .addDescriptorInfo(pvrvk::DescriptorType::e_STORAGE_IMAGE, static_cast<uint16_t>(32 * _swapchainLength))
-																						  .addDescriptorInfo(pvrvk::DescriptorType::e_UNIFORM_BUFFER_DYNAMIC, static_cast<uint16_t>(32 * _swapchainLength))
-																						  .addDescriptorInfo(pvrvk::DescriptorType::e_UNIFORM_BUFFER, static_cast<uint16_t>(32 * _swapchainLength))
-																						  .setMaxDescriptorSets(static_cast<uint16_t>(32 * _swapchainLength)));
+																						  .addDescriptorInfo(pvrvk::DescriptorType::e_COMBINED_IMAGE_SAMPLER, static_cast<uint16_t>(numCombinedImageSamplerSets))
+																						  .addDescriptorInfo(pvrvk::DescriptorType::e_STORAGE_IMAGE, static_cast<uint16_t>(numStorageImageSets))
+																						  .addDescriptorInfo(pvrvk::DescriptorType::e_UNIFORM_BUFFER_DYNAMIC, static_cast<uint16_t>(numUniformBufferDynamicSets))
+																						  .setMaxDescriptorSets(static_cast<uint16_t>(maxDescriptorSets)));
 
 	_deviceResources->descriptorPool->setObjectName("DescriptorPool");
 
@@ -1779,8 +1815,8 @@ void VulkanShadows::createResources()
 
 	_deviceResources->cmdBuffers[0]->begin();
 
-	// Load the model from disk.
-	_scene = pvr::assets::loadModel(*this, ModelFileName);
+	// Note: the model itself is loaded earlier, in initView(), so that its material count is known
+	// before the descriptor pool is sized.
 
 	// Insert Vertex and Index data from mesh into buffers.
 	pvr::utils::appendSingleBuffersFromModel(
@@ -1896,9 +1932,6 @@ void VulkanShadows::createPasses()
 	// PCF techniques
 	_deviceResources->pcfPoissonDiskShadowsSample = std::make_shared<PCFShadowsSample>();
 	_deviceResources->pcfPoissonDiskShadowsSample->init(MeshPCFPoissonDiskShadowsFragShaderFileName, _scene, *this, _deviceResources.get(), _deviceResources->shadowMapPass.get());
-
-	_deviceResources->pcfOptimised2x2ShadowsSample = std::make_shared<PCFShadowsSample>();
-	_deviceResources->pcfOptimised2x2ShadowsSample->init(MeshPCFOptimised2x2ShadowsFragShaderFileName, _scene, *this, _deviceResources.get(), _deviceResources->shadowMapPass.get());
 
 	_deviceResources->pcfOptimised2x2ShadowsSample = std::make_shared<PCFShadowsSample>();
 	_deviceResources->pcfOptimised2x2ShadowsSample->init(MeshPCFOptimised2x2ShadowsFragShaderFileName, _scene, *this, _deviceResources.get(), _deviceResources->shadowMapPass.get());

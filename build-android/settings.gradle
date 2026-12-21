@@ -53,10 +53,12 @@ ext.PVR_VULKAN_EXAMPLES = [
 	'GPUControlledRendering',
 	'ImageBasedLighting',
 	'ImageBasedLightingMapGenerator',
+	'LUTColorCorrection',
 	'IMGTextureFilterCubic',
 	'MatrixMultiplication',
 	'MultiSampling',
 	'Multithreading',
+	'NeuralSuperResolution',
 	'ParticleSystem',
 	'PipelineCache',
 	'PostProcessing',
@@ -108,8 +110,6 @@ if (hasProperty('PVR_BUILD_VULKAN_EXAMPLES') || (hasProperty('PVR_BUILD_EVERYTHI
 	ext.PVR_BUILD_VULKAN_EXAMPLES = 1
 	include('glslang')
 	project(':glslang').projectDir=file('../external/glslang/build-android')
-	include('glslangValidator')
-	project(':glslangValidator').projectDir=file('../external/glslangValidator/build-android')
 	include('VulkanMemoryAllocator')
 	project(':VulkanMemoryAllocator').projectDir=file('../external/VulkanMemoryAllocator/build-android')
 	include(':PVRVk')
@@ -118,6 +118,8 @@ if (hasProperty('PVR_BUILD_VULKAN_EXAMPLES') || (hasProperty('PVR_BUILD_EVERYTHI
 	project(':PVRUtilsVk').projectDir=file('../framework/PVRUtils/Vulkan/build-android')
 	include(':PVRPfx')
 	project(':PVRPfx').projectDir=file('../framework/PVRPfx/build-android')
+	include(':PVRSuperResolution')
+	project(':PVRSuperResolution').projectDir=file('../framework/PVRSuperResolution/build-android')
 	include('PVRAssets')
 	project(':PVRAssets').projectDir=file('../framework/PVRAssets/build-android')
 	include('PVRShell')
@@ -145,3 +147,6 @@ if (hasProperty('PVR_BUILD_OPENCL_EXAMPLES') || (hasProperty('PVR_BUILD_EVERYTHI
 		project(":${exampleTaskName}").projectDir=file("../examples/OpenCL/${example}/build-android")
 	}
 }
+
+include(':DT_SDK_Root')  
+project(':DT_SDK_Root').projectDir = file('..')

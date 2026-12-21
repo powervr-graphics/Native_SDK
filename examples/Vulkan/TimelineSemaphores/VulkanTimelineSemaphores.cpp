@@ -638,14 +638,16 @@ void VulkanTimelineSemaphores::createPools()
 		pvrvk::CommandPoolCreateInfo(_deviceResources->graphicsQueue->getFamilyIndex(), pvrvk::CommandPoolCreateFlags::e_RESET_COMMAND_BUFFER_BIT));
 	_deviceResources->graphicsCommandPool->setObjectName("Main Command Pool");
 
-	constexpr uint32_t samplerDescriptorSetsPerNoiseLayer{ 2 };
-	constexpr uint32_t uniformBufferDescriptorCapacity{ 16 };
-	constexpr uint32_t maxDescriptorSetCapacity{ 32 };
+	// Per swapchain image: one texture set and one compute set per noise layer, plus one UBO set
+	const uint16_t setsPerNoiseLayerType = static_cast<uint16_t>(_swapchainLength * _numberOfNoiseLayers);
+	const uint16_t textureDescriptorSets = setsPerNoiseLayerType;
+	const uint16_t computeDescriptorSets = setsPerNoiseLayerType;
+	const uint16_t uboDescriptorSets = static_cast<uint16_t>(_swapchainLength);
 	_deviceResources->descriptorPool = _deviceResources->device->createDescriptorPool(pvrvk::DescriptorPoolCreateInfo()
-			.addDescriptorInfo(pvrvk::DescriptorType::e_COMBINED_IMAGE_SAMPLER, samplerDescriptorSetsPerNoiseLayer * _swapchainLength * _numberOfNoiseLayers)
-			.addDescriptorInfo(pvrvk::DescriptorType::e_UNIFORM_BUFFER_DYNAMIC, uniformBufferDescriptorCapacity)
-			.addDescriptorInfo(pvrvk::DescriptorType::e_UNIFORM_BUFFER, uniformBufferDescriptorCapacity)
-			.setMaxDescriptorSets(maxDescriptorSetCapacity));
+			.addDescriptorInfo(pvrvk::DescriptorType::e_COMBINED_IMAGE_SAMPLER, static_cast<uint16_t>(textureDescriptorSets + computeDescriptorSets))
+			.addDescriptorInfo(pvrvk::DescriptorType::e_STORAGE_IMAGE, computeDescriptorSets)
+			.addDescriptorInfo(pvrvk::DescriptorType::e_UNIFORM_BUFFER_DYNAMIC, uboDescriptorSets)
+			.setMaxDescriptorSets(static_cast<uint16_t>(textureDescriptorSets + computeDescriptorSets + uboDescriptorSets)));
 	_deviceResources->descriptorPool->setObjectName("DescriptorPool");
 }
 

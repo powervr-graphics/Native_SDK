@@ -20,16 +20,15 @@
 	Defines
 *****************************************************************************/
 
-#define PVRSDK_VERSION "5.8"
-#define PVRSDK_BUILD "n.nn.nn.nnnn"
-#define PVRVERSION_MAJ "1234"
-#define PVRVERSION_MIN "1234"
-#define PVRVERSION_BRANCH "1234"
-#define PVRVERSION_BRANCH_DEC "n.n"
-#define PVRVERSION_BRANCH_NAME "n.n"
-#define PVRVERSION_BUILD "1234"
-#define PVRVERSION_BUILD_HI "1234"
-#define PVRVERSION_BUILD_LO "1234"
+#define PVRSDK_VERSION "5.18"
+#define PVRSDK_BUILD "26.3@5ece80cc1754"
+#define PVRVERSION_MAJ "26"
+#define PVRVERSION_MIN "3"
+#define PVRVERSION_BRANCH "26.3"
+#define PVRVERSION_BRANCH_DEC "263"
+#define PVRVERSION_BRANCH_NAME "REL_26.3"
+#define PVRVERSION_BUILD "5ece80cc1754c9778c117a936511b5403a5eb71e"
+
 
 #define PVRSDK_COPYRIGHT_TXT "Copyright (c) Imagination Technologies Ltd. All Rights Reserved."
 

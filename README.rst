@@ -1,9 +1,3 @@
-.. image:: https://img.shields.io/github/tag-date/powervr-graphics/Native_SDK.svg
-   :target: https://github.com/powervr-graphics/Native_SDK/releases
-      
-.. image:: https://img.shields.io/github/license/powervr-graphics/Native_SDK.svg
-    :target: https://github.com/powervr-graphics/Native_SDK/blob/master/LICENSE.md
-
 .. figure:: /docs/images/WelcomeGraphic.png
    :alt: Welcome Banner
 
@@ -36,7 +30,21 @@ The PowerVR SDK does not provide OpenGL ES or Vulkan API system libraries. Pleas
 Building
 --------
 
-The PowerVR SDK uses CMake for building for any platform, and additionally uses Gradle when building for Android. To build the SDK navigate to the root of the SDK or alternatively to the root folder for any example, create a cmake binary directory, and run CMake from this created folder. For Android, navigate to the ``build-android`` folder of the item to build, and run the platform specific Gradle wrapper script provided (gradlew.bat/gradlew.sh).
+The PowerVR SDK uses CMake for building for any platform, and additionally uses Gradle when building for Android.
+
+**Important Build System Changes:** Building individual examples directly from their own leaf node directories (e.g., navigating to ``examples/Vulkan/01_HelloAPI/build-android`` and running ``gradlew``) is **no longer supported**. The Android build system has been refactored into a monolithic structure to resolve dependency race conditions, prevent task conflicts, and improve build reliability.
+
+All Android builds must now be orchestrated from the root ``build-android`` directory.
+
+To build a specific example from the command line using Gradle, navigate to the root ``build-android`` directory and specify the example's module name followed by the build task. For example, to build the Vulkan HelloAPI example:
+
+.. code:: bash
+
+   cd build-android
+   # Windows
+   gradlew :VulkanHelloAPI:assembleDebug
+   # macOS/Linux
+   ./gradlew :VulkanHelloAPI:assembleDebug
 
 For detailed instructions for building the SDK, see `here <BUILD.rst>`__.
 
@@ -50,7 +58,7 @@ Some of our examples implement ray tracing techniques: HelloRayTracing, HybridHa
 Neural Rendering
 ----------------
 
-Currently one example (NeuralNetworkEnvironment) implements a neural rendering algorithm. It has a non-performant compute shader implementation, and a cooperative matrix implementation, which requires the VK_KHR_cooperative_matrix extension.
+Currently three examples implement neural rendering algorithms: NeuralNetworkEnvironment, NeuralSuperResolution, and MLPImageApproximation. These demonstrate various techniques such as evaluating neural networks using compute shaders, utilizing the VK_KHR_cooperative_matrix extension, and applying neural algorithms for image approximation and super resolution.
 
 PVRVFrame
 ---------
@@ -94,6 +102,15 @@ Documentation
 For the full documentation, see `PowerVR SDK Documentation <https://docs.imgtec.com/sdk-documentation/html/introduction.html>`__.
 
 .. include_skip_end_2
+
+Change Log
+----------
+
+- **Monolithic Build System:** Refactored the Android Gradle build system to operate from a single root project. Building individual examples from their leaf node directories is no longer supported. This centralizes common build tasks and resolves configuration race conditions across CMake dependencies.
+- **CMake Path Resolution:** Fixed issues with hardcoded absolute paths in cached CMake files (such as ``*Targets.cmake``). ``Find*.cmake`` modules now dynamically resolve local paths using ``CMAKE_CURRENT_LIST_DIR`` and filesystem globbing, making the build cache portable across different machines.
+- **Missing Source Files:** Added previously untracked Java source files (e.g. ``OpenGLESLUTColorCorrection.java``, ``VulkanHelloSafetyCritical.java``, ``VulkanNeuralSuperResolution.java``) to version control to resolve ``ClassNotFoundException`` runtime crashes.
+- **Documentation Updates:** Updated Neural Rendering documentation to include new examples (``NeuralSuperResolution`` and ``MLPImageApproximation``), added missing framework documentation for ``PVRSuperResolution`` and ``PVRPfx``, and corrected various typos across example readmes.
+- **Task Conflicts:** Resolved duplicate task definitions (e.g., ``copyToBinDebug``) in subprojects by moving them exclusively to the root build script.
 
 Release notes
 -------------

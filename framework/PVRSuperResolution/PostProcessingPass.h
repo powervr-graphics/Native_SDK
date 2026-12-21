@@ -21,8 +21,8 @@ public:
 	PostProcessingPass(PostprocessingPassOrder postprocessingPassOrder, PostProcessingMethod postProcessingMethod, PostProcessingAPI postProcessingAPI)
 		: 
 		_postprocessingPassOrder(postprocessingPassOrder), 
-		_postProcessingMethod(postProcessingMethod),
-		_postProcessingAPI(postProcessingAPI)
+		_postProcessingAPI(postProcessingAPI),
+		_postProcessingMethod(postProcessingMethod)
 	{}
 
 	/// <summary>Generate resources needed by the chosen method.</summary>
@@ -33,6 +33,17 @@ public:
 	/// Uniform Buffer Object contents before submitting recorded commands from a specific swapchain index.</summary>
 	/// <param name="int">Index of the swapchain used byt he current frame update.</param>
 	virtual void frameUpdate(int) {}
+
+	/// <summary>Method called from the client to request a dump of the next <paramref name="frameCount"/> frames'
+	/// shader inputs/outputs (written to TGA/bin/txt/json files under <paramref name="rootDirectory">/&lt;timestamp&gt;/frame_XXXX/).
+	/// Post processing passes that do not implement a dump ignore the request.</summary>
+	/// <param name="frameCount">Number of consecutive frames to dump.</param>
+	/// <param name="rootDirectory">Root directory where the dump session is written.</param>
+	virtual void requestInputDump(uint32_t frameCount, const std::string& rootDirectory) {}
+
+	/// <summary>Method called from the client at the start of each frame to collect the dumped frames whose GPU
+	/// copies have completed and to write them to disk (on a background thread).</summary>
+	virtual void harvestInputDumps() {}
 
 	/// <summary>Destroy any possible resources allocated by the chosen SuperResolution method.
 	/// Important note: This method has to be called once all GPU tasks have finished, otherwise resources 
@@ -70,7 +81,7 @@ protected:
 	std::string _shaderPath{ "" };
 #endif
 #if defined(__linux__) && !defined(__ANDROID__)
-	std::string _shaderPath{ "Assets_VulkanSupernova/" };
+	std::string _shaderPath{ "Assets_VulkanNeuralSuperResolution/"  };
 #endif
 };
 

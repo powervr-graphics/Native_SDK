@@ -21,7 +21,7 @@ class WaylandInternalOS : public InternalOS
 public:
 	WaylandInternalOS(ShellOS* shellOS)
 		: InternalOS(shellOS), _display(0), _registry(nullptr), _compositor(nullptr), _shell(nullptr), _seat(nullptr), _pointer(nullptr), _keyboard(nullptr),
-		  _waylandSurface(nullptr), _shellSurface(nullptr), _pointerXY{}
+		  _waylandSurface(nullptr), _shellSurface(nullptr), _xdgToplevel(nullptr), _pointerXY{}
 	{}
 
 	bool initWaylandConnection();
@@ -380,9 +380,21 @@ bool WaylandInternalOS::initializeWindow(DisplayAttributes& data)
 
 void WaylandInternalOS::releaseWindow()
 {
-	xdg_toplevel_destroy(_xdgToplevel);
-	xdg_surface_destroy(_shellSurface);
-	wl_surface_destroy(_waylandSurface);
+	if (_xdgToplevel)
+	{
+		xdg_toplevel_destroy(_xdgToplevel);
+		_xdgToplevel = nullptr;
+	}
+	if (_shellSurface)
+	{
+		xdg_surface_destroy(_shellSurface);
+		_shellSurface = nullptr;
+	}
+	if (_waylandSurface)
+	{
+		wl_surface_destroy(_waylandSurface);
+		_waylandSurface = nullptr;
+	}
 
 	// Release the Wayland connection
 	releaseWaylandConnection();
@@ -390,13 +402,42 @@ void WaylandInternalOS::releaseWindow()
 
 void WaylandInternalOS::releaseWaylandConnection()
 {
-	if (getKeyboard()) { wl_keyboard_destroy(getKeyboard()); }
-	if (getPointer()) { wl_pointer_destroy(getPointer()); }
-	wl_seat_destroy(getSeat());
-	xdg_wm_base_destroy(getShell());
-	wl_compositor_destroy(getCompositor());
-	wl_registry_destroy(getRegistry());
-	wl_display_disconnect(getDisplay());
+	
+	if (getKeyboard())
+	{
+		wl_keyboard_destroy(getKeyboard());
+		setKeyboard(nullptr);
+	}
+	if (getPointer())
+	{
+		wl_pointer_destroy(getPointer());
+		setPointer(nullptr);
+	}
+	if (getSeat())
+	{
+		wl_seat_destroy(getSeat());
+		setSeat(nullptr);
+	}
+	if (getShell())
+	{
+		xdg_wm_base_destroy(getShell());
+		setShell(nullptr);
+	}
+	if (getCompositor())
+	{
+		wl_compositor_destroy(getCompositor());
+		setCompositor(nullptr);
+	}
+	if (getRegistry())
+	{
+		wl_registry_destroy(getRegistry());
+		setRegistry(nullptr);
+	}
+	if (getDisplay())
+	{
+		wl_display_disconnect(getDisplay());
+		setDisplay(nullptr);
+	}
 }
 
 bool ShellOS::initializeWindow(DisplayAttributes& data)

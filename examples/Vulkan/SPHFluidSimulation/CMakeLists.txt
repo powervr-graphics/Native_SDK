@@ -45,6 +45,9 @@ add_spirv_shaders_to_target(VulkanSPHFluidSimulation
 	BASE_PATH ${CMAKE_CURRENT_SOURCE_DIR}/
 	VULKAN_TARGET_ENV vulkan1.0
 	FILE_LIST
+		countCells.csh
+		prefixSum.csh
+		scatterParticles.csh
 		densityPressureUpdate.csh
 		accelerationUpdate.csh
 		positionUpdate.csh

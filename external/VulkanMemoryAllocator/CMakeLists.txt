@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.10)
+cmake_minimum_required(VERSION 3.22.1)
 project(VulkanMemoryAllocator)
 
 # Ensure The Vulkan Memory Allocator isn't added multiple times

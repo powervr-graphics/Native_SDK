@@ -1603,18 +1603,18 @@ void VulkanHybridSoftShadows::recordSecondaryCommandBuffers()
 		_deviceResources->cmdBufferGBuffer[i]->end();
 
 		_deviceResources->cmdBufferDeferredShading[i]->begin(_deviceResources->onScreenFramebuffer[i]);
-		pvr::utils::beginCommandBufferDebugLabel(_deviceResources->cmdBufferGBuffer[i], pvrvk::DebugUtilsLabel("DeferredShadingRenderPass"));
+		pvr::utils::beginCommandBufferDebugLabel(_deviceResources->cmdBufferDeferredShading[i], pvrvk::DebugUtilsLabel("DeferredShadingRenderPass"));
 		recordCommandBufferDeferredShading(_deviceResources->cmdBufferDeferredShading[i], i);
-		pvr::utils::endCommandBufferDebugLabel(_deviceResources->cmdBufferGBuffer[i]);
-		pvr::utils::beginCommandBufferDebugLabel(_deviceResources->cmdBufferGBuffer[i], pvrvk::DebugUtilsLabel("UIRenderPass"));
+		pvr::utils::endCommandBufferDebugLabel(_deviceResources->cmdBufferDeferredShading[i]);
+		pvr::utils::beginCommandBufferDebugLabel(_deviceResources->cmdBufferDeferredShading[i], pvrvk::DebugUtilsLabel("UIRenderPass"));
 		recordCommandUIRenderer(_deviceResources->cmdBufferDeferredShading[i]);
-		pvr::utils::endCommandBufferDebugLabel(_deviceResources->cmdBufferGBuffer[i]);
+		pvr::utils::endCommandBufferDebugLabel(_deviceResources->cmdBufferDeferredShading[i]);
 		_deviceResources->cmdBufferDeferredShading[i]->end();
 
 		_deviceResources->cmdBufferDownsample[i]->begin();
 		pvr::utils::beginCommandBufferDebugLabel(_deviceResources->cmdBufferDownsample[i], pvrvk::DebugUtilsLabel("DownsampleRenderPass"));
 		recordCommandBufferDownsample(_deviceResources->cmdBufferDownsample[i]);
-		pvr::utils::endCommandBufferDebugLabel(_deviceResources->cmdBufferGBuffer[i]);
+		pvr::utils::endCommandBufferDebugLabel(_deviceResources->cmdBufferDownsample[i]);
 		_deviceResources->cmdBufferDownsample[i]->end();
 	}
 }

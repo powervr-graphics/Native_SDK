@@ -33,6 +33,15 @@ const char AccelerationUpdate[] = "accelerationUpdate.csh.spv";
 /// <summary>One of the three compute shaders used for the particle simulation.</summary>
 const char PositionUpdate[] = "positionUpdate.csh.spv";
 
+/// <summary>Compute shader that counts how many particles fall into each uniform grid cell.</summary>
+const char CountCells[] = "countCells.csh.spv";
+
+/// <summary>Compute shader that computes the exclusive prefix sum of the per-cell particle counts.</summary>
+const char PrefixSum[] = "prefixSum.csh.spv";
+
+/// <summary>Compute shader that scatters particle indices into their grid cell slots (counting sort).</summary>
+const char ScatterParticles[] = "scatterParticles.csh.spv";
+
 /// <summary>POD scene file with the sphere model used to draw the particles.</summary>
 const char SphereModelFile[] = "sphere.pod";
 
@@ -94,6 +103,12 @@ struct Particle
 /// <summary>Size in bytes of the particle buffer.</summary>
 const uint32_t particleSystemBufferSize = sizeof(Particle) * numberParticles;
 
+/// <summary>Local workgroup size (x dimension) used by the per-particle and per-cell compute dispatches.</summary>
+const uint32_t computeWorkgroupSize = 128;
+
+/// <summary>Number of frame slots (fences, uniform slices, command buffers and render snapshots) that may be in flight at once. Capped at the swapchain length.</summary>
+const uint32_t maxFramesInFlight = 2;
+
 /// <summary>Struct containing all the Vulkan objects used in the sample.</summary>
 struct DeviceResources
 {
@@ -112,6 +127,9 @@ struct DeviceResources
 	/// <summary>Command pool to allocate command buffers.</summary>
 	pvrvk::CommandPool commandPool;
 
+	/// <summary>Command pool created for the compute queue family, used for every command buffer submitted to the compute queue.</summary>
+	pvrvk::CommandPool computeCommandPool;
+
 	/// <summary>Graphics queue where to submit commands.</summary>
 	pvrvk::Queue graphicsQueue;
 
@@ -121,25 +139,22 @@ struct DeviceResources
 	/// <summary>vma memory allocator used to build some buffers.</summary>
 	pvr::utils::vma::Allocator vmaAllocator;
 
-	/// <summary>Semaphore signaled when the next swap chain image has been acquired.</summary>
+	/// <summary>Per frame slot semaphore signaled when the next swap chain image has been acquired.</summary>
 	std::vector<pvrvk::Semaphore> imageAcquiredSemaphores;
 
-	/// <summary>Semaphore signaled when the graphics command buffers of the scene to draw the particles.</summary>
+	/// <summary>Per swapchain image semaphore signaled by graphics and waited on by presentation. Re-acquiring an image proves its previous present finished.</summary>
 	std::vector<pvrvk::Semaphore> presentationSemaphores;
 
-	/// <summary>Semaphore signaled when the compute command buffer with the particle simulation dispatchs have finished.</summary>
+	/// <summary>Per frame slot semaphore signaled when the compute command buffer with the particle simulation dispatchs have finished.</summary>
 	std::vector<pvrvk::Semaphore> computeSemaphores;
 
-	/// <summary>Semaphore signaled by graphics and waited on by the next frame's compute to prevent write after read races on particleBuffer.</summary>
-	std::vector<pvrvk::Semaphore> graphicsToComputeSemaphores;
-
-	/// <summary>Fence to wait in the host for the compute command buffers to complete execution.</summary>
+	/// <summary>Per frame slot fence to wait in the host for the compute command buffers to complete execution.</summary>
 	std::vector<pvrvk::Fence> computeFences;
 
-	/// <summary>Fence to wait in the host for the graphics command buffers to complete execution.</summary>
+	/// <summary>Per frame slot fence to wait in the host for the graphics command buffers to complete execution.</summary>
 	std::vector<pvrvk::Fence> graphicsFences;
 
-	/// <summary>Command buffers where to record graphics commands.</summary>
+	/// <summary>Graphics command buffers, one per (frame slot, swapchain image) pair, indexed slot * swapchainLength + image.</summary>
 	std::vector<pvrvk::CommandBuffer> graphicsCommandBuffers;
 
 	/// <summary>Framebuffers to draw the scene used to present in the screen, one per swapchain image available.</summary>
@@ -172,8 +187,37 @@ struct DeviceResources
 	/// <summary>Compute pipeline for one of the three shaders (position computations) used in the particle fluid simulation.</summary>
 	pvrvk::ComputePipeline computePipelinePositionUpdate;
 
+	/// <summary>Compute pipeline that counts how many particles fall into each uniform grid cell.</summary>
+	pvrvk::ComputePipeline computePipelineCountCells;
+
+	/// <summary>Compute pipeline that computes the exclusive prefix sum of the per-cell particle counts.</summary>
+	pvrvk::ComputePipeline computePipelinePrefixSum;
+
+	/// <summary>Compute pipeline that scatters particle indices into their grid cell slots (counting sort).</summary>
+	pvrvk::ComputePipeline computePipelineScatterParticles;
+
 	/// <summary>Device only memory buffer where to store all the per particle information in the particle fluid simulation.</summary>
 	pvrvk::Buffer particleBuffer;
+
+	/// <summary>Device only buffer with the number of particles in each uniform grid cell.</summary>
+	pvrvk::Buffer cellCountBuffer;
+
+	/// <summary>Device only buffer with the start offset of each uniform grid cell inside the sorted index buffer.</summary>
+	pvrvk::Buffer cellStartBuffer;
+
+	/// <summary>Device only buffer with a mutable copy of the cell start offsets used as atomic write cursors during the scatter pass.</summary>
+	pvrvk::Buffer cellOffsetBuffer;
+
+	/// <summary>Device only buffer with the particle indices sorted by grid cell (counting sort output).</summary>
+	pvrvk::Buffer sortedIndicesBuffer;
+
+	pvrvk::Buffer updatedVelocityBuffer;
+
+	/// <summary>Device only buffer with the grid cell each particle is counted in, shared by the count, integration and scatter passes.</summary>
+	pvrvk::Buffer particleCellBuffer;
+
+	/// <summary>Per frame slot copy of the particle buffer taken at the end of that slot's compute work, read by graphics as the instance buffer.</summary>
+	std::vector<pvrvk::Buffer> renderSnapshotBuffers;
 
 	/// <summary>Buffer used in the buffer view where all the particle compute simulation scene settings are specified.</summary>
 	pvrvk::Buffer computeSimulationSettingsBuffer;
@@ -181,7 +225,7 @@ struct DeviceResources
 	/// <summary>Buffer view where all the particle compute simulation scene settings are specified.</summary>
 	pvr::utils::StructuredBufferView computeSimulationSettingsBufferView;
 
-	/// <summary>Compute command buffers where all the commands for the compute shaders performing the particle simulation are recorded, one per swapchain.</summary>
+	/// <summary>Compute command buffers where all the commands for the compute shaders performing the particle simulation are recorded, one per frame slot.</summary>
 	std::vector<pvrvk::CommandBuffer> computeCommandBuffers;
 
 	/// <summary>Sphere 3D model vertex buffer object.</summary>
@@ -235,8 +279,14 @@ class VulkanSPHFluidSimulation: public pvr::Shell
 	/// <summary>View projection matrix.</summary>
 	glm::mat4 _viewProj;
 
-	/// <summary>Frame counter module the amount of swapchain images, to pick the correct index command buffers.</summary>
-	uint32_t _frameId;
+	/// <summary>Frame slot used by the next frame, in [0, _framesInFlight).</summary>
+	uint32_t _frameSlot;
+
+	/// <summary>Number of frame slots, maxFramesInFlight capped at the swapchain length.</summary>
+	uint32_t _framesInFlight;
+
+	/// <summary>Graphics and compute queue family indices, referenced by buffers created with concurrent sharing.</summary>
+	std::array<uint32_t, 2> _queueFamilyIndices;
 
 	/// <summary>Vulkan objects.</summary>
 	std::unique_ptr<DeviceResources> _deviceResources;
@@ -273,6 +323,18 @@ class VulkanSPHFluidSimulation: public pvr::Shell
 
 	/// <summary>Accumulayed time since the first call to updateSettingsBufferViews.</summary>
 	float _accumulatedExecutionTime;
+
+	/// <summary>Lower corner of the uniform acceleration grid in world space.</summary>
+	glm::vec3 _gridMin;
+
+	/// <summary>Number of cells of the uniform acceleration grid in each dimension.</summary>
+	glm::ivec3 _gridDim;
+
+	/// <summary>Size of each uniform acceleration grid cell (equal to the particle core radius).</summary>
+	float _cellSize;
+
+	/// <summary>Total number of cells in the uniform acceleration grid.</summary>
+	uint32_t _numberCells;
 	
 public:
 	virtual pvr::Result initApplication();
@@ -286,6 +348,7 @@ public:
 	void buildSphereParticleDescriptorSetLayout();
 	void buildComputePipelines();
 	void buildParticleBuffer(pvrvk::CommandBuffer commandBuffer);
+	void buildGridBuffers();
 	void buildParticleSimulationSettingsBuffer();
 	void buildParticleDrawingBuffer();
 	void updateComputeDescriptorSet();
@@ -295,19 +358,21 @@ public:
 	void buildGraphicsPipelineLayout();
 	void recordGraphicsCommandBuffer();
 	void recordComputeCommandBuffer();
-	void recordDrawMeshCommandBuffer(pvrvk::CommandBuffer commandBuffer, uint32_t swapchainIndex);
+	void recordDrawMeshCommandBuffer(pvrvk::CommandBuffer commandBuffer, uint32_t frameSlot);
 	void animateSimulationBoundingX(float deltaTime);
-	void updateSettingsBufferViews();
+	void updateSettingsBufferViews(uint32_t frameSlot);
+	void buildRenderSnapshotBuffers();
+	pvrvk::BufferCreateInfo sharedBufferCreateInfo(VkDeviceSize size, pvrvk::BufferUsageFlags usage) const;
 };
 
 /// <summary>Build the descriptor pool used to allocate descriptor sets.</summary>
 void VulkanSPHFluidSimulation::buildDescriptorPool()
 {
 	pvrvk::DescriptorPoolCreateInfo descPoolCreateInfo;
-	descPoolCreateInfo.addDescriptorInfo(pvrvk::DescriptorType::e_UNIFORM_BUFFER_DYNAMIC, static_cast<uint16_t>(_swapchainLength * 2));
-	descPoolCreateInfo.addDescriptorInfo(pvrvk::DescriptorType::e_UNIFORM_BUFFER, static_cast<uint16_t>(_swapchainLength * 2));
-	descPoolCreateInfo.addDescriptorInfo(pvrvk::DescriptorType::e_STORAGE_BUFFER, static_cast<uint16_t>(_swapchainLength * 2));
-	descPoolCreateInfo.setMaxDescriptorSets(static_cast<uint16_t>(_swapchainLength * 2));
+	descPoolCreateInfo.addDescriptorInfo(pvrvk::DescriptorType::e_UNIFORM_BUFFER_DYNAMIC, static_cast<uint16_t>(_framesInFlight));
+	descPoolCreateInfo.addDescriptorInfo(pvrvk::DescriptorType::e_UNIFORM_BUFFER, static_cast<uint16_t>(_framesInFlight));
+	descPoolCreateInfo.addDescriptorInfo(pvrvk::DescriptorType::e_STORAGE_BUFFER, static_cast<uint16_t>(_framesInFlight * 7));
+	descPoolCreateInfo.setMaxDescriptorSets(static_cast<uint16_t>(_framesInFlight * 2));
 	_deviceResources->descriptorPool = _deviceResources->device->createDescriptorPool(descPoolCreateInfo);
 	_deviceResources->descriptorPool->setObjectName("DescriptorPool");
 }
@@ -319,6 +384,12 @@ void VulkanSPHFluidSimulation::buildComputeDescriptorSetLayout()
 
 	layoutCreateInfo.setBinding(0, pvrvk::DescriptorType::e_UNIFORM_BUFFER_DYNAMIC, 1, pvrvk::ShaderStageFlags::e_COMPUTE_BIT); // Binding 0 will have computeSimulationSettingsBuffer buffer
 	layoutCreateInfo.setBinding(1, pvrvk::DescriptorType::e_STORAGE_BUFFER, 1, pvrvk::ShaderStageFlags::e_COMPUTE_BIT); // Binding 1 will have particleBuffer buffer
+	layoutCreateInfo.setBinding(2, pvrvk::DescriptorType::e_STORAGE_BUFFER, 1, pvrvk::ShaderStageFlags::e_COMPUTE_BIT); // Binding 2 will have cellCountBuffer buffer
+	layoutCreateInfo.setBinding(3, pvrvk::DescriptorType::e_STORAGE_BUFFER, 1, pvrvk::ShaderStageFlags::e_COMPUTE_BIT); // Binding 3 will have cellStartBuffer buffer
+	layoutCreateInfo.setBinding(4, pvrvk::DescriptorType::e_STORAGE_BUFFER, 1, pvrvk::ShaderStageFlags::e_COMPUTE_BIT); // Binding 4 will have cellOffsetBuffer buffer
+	layoutCreateInfo.setBinding(5, pvrvk::DescriptorType::e_STORAGE_BUFFER, 1, pvrvk::ShaderStageFlags::e_COMPUTE_BIT); // Binding 5 will have sortedIndicesBuffer buffer
+	layoutCreateInfo.setBinding(6, pvrvk::DescriptorType::e_STORAGE_BUFFER, 1, pvrvk::ShaderStageFlags::e_COMPUTE_BIT);
+	layoutCreateInfo.setBinding(7, pvrvk::DescriptorType::e_STORAGE_BUFFER, 1, pvrvk::ShaderStageFlags::e_COMPUTE_BIT); // Binding 7 will have particleCellBuffer buffer
 	_deviceResources->computeDescriptorSetLayout = _deviceResources->device->createDescriptorSetLayout(layoutCreateInfo);
 }
 
@@ -371,6 +442,36 @@ void VulkanSPHFluidSimulation::buildComputePipelines()
 		_deviceResources->computePipelinePositionUpdate = _deviceResources->device->createComputePipeline(createInfo, _deviceResources->pipelineCache);
 		_deviceResources->computePipelinePositionUpdate->setObjectName("PositionUpdateComputePipeline");
 	}
+
+	{
+		pvrvk::ShaderModule computeCountCells = _deviceResources->device->createShaderModule(pvrvk::ShaderModuleCreateInfo(getAssetStream(CountCells)->readToEnd<uint32_t>()));
+
+		pvrvk::ComputePipelineCreateInfo createInfo;
+		createInfo.computeShader.setShader(computeCountCells);
+		createInfo.pipelineLayout = _deviceResources->computePipelinelayout;
+		_deviceResources->computePipelineCountCells = _deviceResources->device->createComputePipeline(createInfo, _deviceResources->pipelineCache);
+		_deviceResources->computePipelineCountCells->setObjectName("CountCellsComputePipeline");
+	}
+
+	{
+		pvrvk::ShaderModule computePrefixSum = _deviceResources->device->createShaderModule(pvrvk::ShaderModuleCreateInfo(getAssetStream(PrefixSum)->readToEnd<uint32_t>()));
+
+		pvrvk::ComputePipelineCreateInfo createInfo;
+		createInfo.computeShader.setShader(computePrefixSum);
+		createInfo.pipelineLayout = _deviceResources->computePipelinelayout;
+		_deviceResources->computePipelinePrefixSum = _deviceResources->device->createComputePipeline(createInfo, _deviceResources->pipelineCache);
+		_deviceResources->computePipelinePrefixSum->setObjectName("PrefixSumComputePipeline");
+	}
+
+	{
+		pvrvk::ShaderModule computeScatterParticles = _deviceResources->device->createShaderModule(pvrvk::ShaderModuleCreateInfo(getAssetStream(ScatterParticles)->readToEnd<uint32_t>()));
+
+		pvrvk::ComputePipelineCreateInfo createInfo;
+		createInfo.computeShader.setShader(computeScatterParticles);
+		createInfo.pipelineLayout = _deviceResources->computePipelinelayout;
+		_deviceResources->computePipelineScatterParticles = _deviceResources->device->createComputePipeline(createInfo, _deviceResources->pipelineCache);
+		_deviceResources->computePipelineScatterParticles->setObjectName("ScatterParticlesComputePipeline");
+	}
 }
 
 /// <summary>Build a storage buffer which will contain all the particle information and initialise it.</summary>
@@ -378,9 +479,8 @@ void VulkanSPHFluidSimulation::buildComputePipelines()
 void VulkanSPHFluidSimulation::buildParticleBuffer(pvrvk::CommandBuffer commandBuffer)
 {
 	_deviceResources->particleBuffer = pvr::utils::createBuffer(_deviceResources->device,
-		pvrvk::BufferCreateInfo(static_cast<VkDeviceSize>(particleSystemBufferSize),
-			pvrvk::BufferUsageFlags::e_VERTEX_BUFFER_BIT | pvrvk::BufferUsageFlags::e_STORAGE_BUFFER_BIT | pvrvk::BufferUsageFlags::e_TRANSFER_DST_BIT |
-				pvrvk::BufferUsageFlags::e_VERTEX_BUFFER_BIT),
+		sharedBufferCreateInfo(static_cast<VkDeviceSize>(particleSystemBufferSize),
+			pvrvk::BufferUsageFlags::e_STORAGE_BUFFER_BIT | pvrvk::BufferUsageFlags::e_TRANSFER_DST_BIT | pvrvk::BufferUsageFlags::e_TRANSFER_SRC_BIT),
 		pvrvk::MemoryPropertyFlags::e_DEVICE_LOCAL_BIT, pvrvk::MemoryPropertyFlags::e_DEVICE_LOCAL_BIT, nullptr, pvr::utils::vma::AllocationCreateFlags::e_NONE);
 	_deviceResources->particleBuffer->setObjectName("ParticleSBO");
 
@@ -431,6 +531,58 @@ void VulkanSPHFluidSimulation::buildParticleBuffer(pvrvk::CommandBuffer commandB
 	pvr::utils::updateBufferUsingStagingBuffer(_deviceResources->device, _deviceResources->particleBuffer, commandBuffer, vectorParticleInitial.data(), 0, particleSystemBufferSize, nullptr);
 }
 
+/// <summary>Build the device local buffers backing the uniform acceleration grid (per-cell counts, start offsets, scatter cursors and the
+/// particle indices sorted by cell) and compute the grid dimensions from the simulation bounds. The cell size equals the particle core radius
+/// so that the per-particle neighbour search only needs to inspect the surrounding 3x3x3 block of cells</summary>
+void VulkanSPHFluidSimulation::buildGridBuffers()
+{
+	_cellSize = particleSimulationCoreRadius;
+
+	// A couple of cells of margin around the simulation bounds, plus extra headroom above the fluid where particles can be pushed upwards
+	const float margin = _cellSize * 2.0f;
+	const float topHeadroom = 4.0f;
+
+	_gridMin = glm::vec3(_lowerBoundX - margin, _lowerBoundY - margin, _lowerBoundZ - margin);
+	const glm::vec3 gridMax = glm::vec3(_upperBoundX + margin, _upperBoundY + margin + topHeadroom, _upperBoundZ + margin);
+
+	_gridDim = glm::max(glm::ivec3(glm::ceil((gridMax - _gridMin) / _cellSize)), glm::ivec3(1));
+	_numberCells = static_cast<uint32_t>(_gridDim.x) * static_cast<uint32_t>(_gridDim.y) * static_cast<uint32_t>(_gridDim.z);
+
+	const VkDeviceSize cellBufferSize = static_cast<VkDeviceSize>(_numberCells) * sizeof(uint32_t);
+	const VkDeviceSize indexBufferSize = static_cast<VkDeviceSize>(numberParticles) * sizeof(uint32_t);
+
+	_deviceResources->cellCountBuffer = pvr::utils::createBuffer(_deviceResources->device,
+		pvrvk::BufferCreateInfo(cellBufferSize, pvrvk::BufferUsageFlags::e_STORAGE_BUFFER_BIT | pvrvk::BufferUsageFlags::e_TRANSFER_DST_BIT), pvrvk::MemoryPropertyFlags::e_DEVICE_LOCAL_BIT,
+		pvrvk::MemoryPropertyFlags::e_DEVICE_LOCAL_BIT, _deviceResources->vmaAllocator, pvr::utils::vma::AllocationCreateFlags::e_NONE);
+	_deviceResources->cellCountBuffer->setObjectName("CellCountSBO");
+
+	_deviceResources->cellStartBuffer = pvr::utils::createBuffer(_deviceResources->device,
+		pvrvk::BufferCreateInfo(cellBufferSize, pvrvk::BufferUsageFlags::e_STORAGE_BUFFER_BIT), pvrvk::MemoryPropertyFlags::e_DEVICE_LOCAL_BIT,
+		pvrvk::MemoryPropertyFlags::e_DEVICE_LOCAL_BIT, _deviceResources->vmaAllocator, pvr::utils::vma::AllocationCreateFlags::e_NONE);
+	_deviceResources->cellStartBuffer->setObjectName("CellStartSBO");
+
+	_deviceResources->cellOffsetBuffer = pvr::utils::createBuffer(_deviceResources->device,
+		pvrvk::BufferCreateInfo(cellBufferSize, pvrvk::BufferUsageFlags::e_STORAGE_BUFFER_BIT), pvrvk::MemoryPropertyFlags::e_DEVICE_LOCAL_BIT,
+		pvrvk::MemoryPropertyFlags::e_DEVICE_LOCAL_BIT, _deviceResources->vmaAllocator, pvr::utils::vma::AllocationCreateFlags::e_NONE);
+	_deviceResources->cellOffsetBuffer->setObjectName("CellOffsetSBO");
+
+	_deviceResources->sortedIndicesBuffer = pvr::utils::createBuffer(_deviceResources->device,
+		pvrvk::BufferCreateInfo(indexBufferSize, pvrvk::BufferUsageFlags::e_STORAGE_BUFFER_BIT), pvrvk::MemoryPropertyFlags::e_DEVICE_LOCAL_BIT,
+		pvrvk::MemoryPropertyFlags::e_DEVICE_LOCAL_BIT, _deviceResources->vmaAllocator, pvr::utils::vma::AllocationCreateFlags::e_NONE);
+	_deviceResources->sortedIndicesBuffer->setObjectName("SortedIndicesSBO");
+
+	_deviceResources->particleCellBuffer = pvr::utils::createBuffer(_deviceResources->device,
+		pvrvk::BufferCreateInfo(indexBufferSize, pvrvk::BufferUsageFlags::e_STORAGE_BUFFER_BIT), pvrvk::MemoryPropertyFlags::e_DEVICE_LOCAL_BIT,
+		pvrvk::MemoryPropertyFlags::e_DEVICE_LOCAL_BIT, _deviceResources->vmaAllocator, pvr::utils::vma::AllocationCreateFlags::e_NONE);
+	_deviceResources->particleCellBuffer->setObjectName("ParticleCellSBO");
+
+	_deviceResources->updatedVelocityBuffer = pvr::utils::createBuffer(_deviceResources->device,
+		pvrvk::BufferCreateInfo(static_cast<VkDeviceSize>(numberParticles) * sizeof(glm::vec4), pvrvk::BufferUsageFlags::e_STORAGE_BUFFER_BIT),
+		pvrvk::MemoryPropertyFlags::e_DEVICE_LOCAL_BIT, pvrvk::MemoryPropertyFlags::e_DEVICE_LOCAL_BIT, _deviceResources->vmaAllocator,
+		pvr::utils::vma::AllocationCreateFlags::e_NONE);
+	_deviceResources->updatedVelocityBuffer->setObjectName("UpdatedVelocitySBO");
+}
+
 /// <summary>Build a buffer with the particle simulation settings, together with a structured view of it to change values from the host.</summary>
 void VulkanSPHFluidSimulation::buildParticleSimulationSettingsBuffer()
 {
@@ -451,9 +603,17 @@ void VulkanSPHFluidSimulation::buildParticleSimulationSettingsBuffer()
 	desc.addElement("fluidStiffness", pvr::GpuDatatypes::Float);
 	desc.addElement("fluidViscosity", pvr::GpuDatatypes::Float);
 	desc.addElement("speedDecay", pvr::GpuDatatypes::Float);
+	desc.addElement("cellSize", pvr::GpuDatatypes::Float);
+	desc.addElement("gridMinX", pvr::GpuDatatypes::Float);
+	desc.addElement("gridMinY", pvr::GpuDatatypes::Float);
+	desc.addElement("gridMinZ", pvr::GpuDatatypes::Float);
+	desc.addElement("gridDimX", pvr::GpuDatatypes::Integer);
+	desc.addElement("gridDimY", pvr::GpuDatatypes::Integer);
+	desc.addElement("gridDimZ", pvr::GpuDatatypes::Integer);
+	desc.addElement("numberCells", pvr::GpuDatatypes::Integer);
 	desc.addElement("gravity", pvr::GpuDatatypes::vec3);
 	
-	_deviceResources->computeSimulationSettingsBufferView.initDynamic(desc, _swapchainLength, pvr::BufferUsageFlags::UniformBuffer,
+	_deviceResources->computeSimulationSettingsBufferView.initDynamic(desc, _framesInFlight, pvr::BufferUsageFlags::UniformBuffer,
 		static_cast<uint32_t>(_deviceResources->device->getPhysicalDevice()->getProperties().getLimits().getMinUniformBufferOffsetAlignment()));
 
 	_deviceResources->computeSimulationSettingsBuffer = pvr::utils::createBuffer(_deviceResources->device,
@@ -467,7 +627,7 @@ void VulkanSPHFluidSimulation::buildParticleSimulationSettingsBuffer()
 	_deviceResources->computeSimulationSettingsBufferView.pointToMappedMemory(_deviceResources->computeSimulationSettingsBuffer->getDeviceMemory()->getMappedData());
 
 	// Update those values which remain constant during the particle simulation
-	for (uint32_t i = 0; i < _swapchainLength; ++i)
+	for (uint32_t i = 0; i < _framesInFlight; ++i)
 	{
 		_deviceResources->computeSimulationSettingsBufferView.getElementByName("numberParticles", 0, i).setValue(numberParticles);
 		_deviceResources->computeSimulationSettingsBufferView.getElementByName("lowerBoundX", 0, i).setValue(_lowerBoundX);
@@ -483,6 +643,14 @@ void VulkanSPHFluidSimulation::buildParticleSimulationSettingsBuffer()
 		_deviceResources->computeSimulationSettingsBufferView.getElementByName("fluidStiffness", 0, i).setValue(particleSimulationFluidStiffness);
 		_deviceResources->computeSimulationSettingsBufferView.getElementByName("fluidViscosity", 0, i).setValue(particleSimulationFluidViscosity);
 		_deviceResources->computeSimulationSettingsBufferView.getElementByName("speedDecay", 0, i).setValue(particleSimulationSpeedDecay);
+		_deviceResources->computeSimulationSettingsBufferView.getElementByName("cellSize", 0, i).setValue(_cellSize);
+		_deviceResources->computeSimulationSettingsBufferView.getElementByName("gridMinX", 0, i).setValue(_gridMin.x);
+		_deviceResources->computeSimulationSettingsBufferView.getElementByName("gridMinY", 0, i).setValue(_gridMin.y);
+		_deviceResources->computeSimulationSettingsBufferView.getElementByName("gridMinZ", 0, i).setValue(_gridMin.z);
+		_deviceResources->computeSimulationSettingsBufferView.getElementByName("gridDimX", 0, i).setValue(_gridDim.x);
+		_deviceResources->computeSimulationSettingsBufferView.getElementByName("gridDimY", 0, i).setValue(_gridDim.y);
+		_deviceResources->computeSimulationSettingsBufferView.getElementByName("gridDimZ", 0, i).setValue(_gridDim.z);
+		_deviceResources->computeSimulationSettingsBufferView.getElementByName("numberCells", 0, i).setValue(static_cast<int>(_numberCells));
 		_deviceResources->computeSimulationSettingsBufferView.getElementByName("gravity", 0, i).setValue(particleSimulationGravity);
 
 		// if the memory property flags used by the buffers' device memory do not contain e_HOST_COHERENT_BIT then we must flush the memory
@@ -501,7 +669,7 @@ void VulkanSPHFluidSimulation::buildParticleDrawingBuffer()
 	desc.addElement("viewProjectionMatrix", pvr::GpuDatatypes::mat4x4);
 	desc.addElement("modelMatrix", pvr::GpuDatatypes::mat4x4);
 
-	_deviceResources->sceneSettingsBufferView.initDynamic(desc, _swapchainLength, pvr::BufferUsageFlags::UniformBuffer,
+	_deviceResources->sceneSettingsBufferView.initDynamic(desc, _framesInFlight, pvr::BufferUsageFlags::UniformBuffer,
 		static_cast<uint32_t>(_deviceResources->device->getPhysicalDevice()->getProperties().getLimits().getMinUniformBufferOffsetAlignment()));
 
 	_deviceResources->sceneSettingsBuffer = pvr::utils::createBuffer(_deviceResources->device,
@@ -516,7 +684,7 @@ void VulkanSPHFluidSimulation::buildParticleDrawingBuffer()
 	// Update the buffer with those values which stay constant
 	glm::mat4 modelMatrix = glm::scale(glm::vec3(0.175f));
 
-	for (uint32_t i = 0; i < _swapchainLength; ++i)
+	for (uint32_t i = 0; i < _framesInFlight; ++i)
 	{
 		_deviceResources->sceneSettingsBufferView.getElementByName("modelMatrix", 0, i).setValue(modelMatrix);
 
@@ -529,17 +697,17 @@ void VulkanSPHFluidSimulation::buildParticleDrawingBuffer()
 	}
 }
 
-/// <summary>Update the compute descriptor sets (one per swapchain). The same descriptor set is used for the three compute dispatches for the particle simulation.</summary>
+/// <summary>Update the compute descriptor sets (one per frame slot). The same descriptor set is used for every compute dispatch of the particle simulation</summary>
 void VulkanSPHFluidSimulation::updateComputeDescriptorSet()
 {
 	std::vector<pvrvk::WriteDescriptorSet> writeDescSets;
 
-	_deviceResources->vectorComputeDescriptorSet.resize(_swapchainLength);
+	_deviceResources->vectorComputeDescriptorSet.resize(_framesInFlight);
 
-	for (uint32_t i = 0; i < _swapchainLength; ++i)
+	for (uint32_t i = 0; i < _framesInFlight; ++i)
 	{
 		_deviceResources->vectorComputeDescriptorSet[i] = _deviceResources->descriptorPool->allocateDescriptorSet(_deviceResources->computeDescriptorSetLayout);
-		_deviceResources->vectorComputeDescriptorSet[i]->setObjectName("ComputeSpwachain" + std::to_string(i) + "DescriptorSet");
+		_deviceResources->vectorComputeDescriptorSet[i]->setObjectName("ComputeFrameSlot" + std::to_string(i) + "DescriptorSet");
 
 		// Binding 0: computeSimulationSettingsBuffer
 		pvrvk::DescriptorBufferInfo descriptorBufferInfoUniform = pvrvk::DescriptorBufferInfo(_deviceResources->computeSimulationSettingsBuffer, 0, _deviceResources->computeSimulationSettingsBufferView.getDynamicSliceSize());
@@ -551,27 +719,57 @@ void VulkanSPHFluidSimulation::updateComputeDescriptorSet()
 		pvrvk::WriteDescriptorSet writeDescriptorSetStorage = pvrvk::WriteDescriptorSet(pvrvk::DescriptorType::e_STORAGE_BUFFER, _deviceResources->vectorComputeDescriptorSet[i], 1);
 		writeDescriptorSetStorage.setBufferInfo(0, descriptorBufferInfoStorage);
 
+		// Binding 2: cellCountBuffer
+		pvrvk::WriteDescriptorSet writeDescriptorSetCellCount = pvrvk::WriteDescriptorSet(pvrvk::DescriptorType::e_STORAGE_BUFFER, _deviceResources->vectorComputeDescriptorSet[i], 2);
+		writeDescriptorSetCellCount.setBufferInfo(0, pvrvk::DescriptorBufferInfo(_deviceResources->cellCountBuffer, 0, _deviceResources->cellCountBuffer->getSize()));
+
+		// Binding 3: cellStartBuffer
+		pvrvk::WriteDescriptorSet writeDescriptorSetCellStart = pvrvk::WriteDescriptorSet(pvrvk::DescriptorType::e_STORAGE_BUFFER, _deviceResources->vectorComputeDescriptorSet[i], 3);
+		writeDescriptorSetCellStart.setBufferInfo(0, pvrvk::DescriptorBufferInfo(_deviceResources->cellStartBuffer, 0, _deviceResources->cellStartBuffer->getSize()));
+
+		// Binding 4: cellOffsetBuffer
+		pvrvk::WriteDescriptorSet writeDescriptorSetCellOffset = pvrvk::WriteDescriptorSet(pvrvk::DescriptorType::e_STORAGE_BUFFER, _deviceResources->vectorComputeDescriptorSet[i], 4);
+		writeDescriptorSetCellOffset.setBufferInfo(0, pvrvk::DescriptorBufferInfo(_deviceResources->cellOffsetBuffer, 0, _deviceResources->cellOffsetBuffer->getSize()));
+
+		// Binding 5: sortedIndicesBuffer
+		pvrvk::WriteDescriptorSet writeDescriptorSetSortedIndices = pvrvk::WriteDescriptorSet(pvrvk::DescriptorType::e_STORAGE_BUFFER, _deviceResources->vectorComputeDescriptorSet[i], 5);
+		writeDescriptorSetSortedIndices.setBufferInfo(0, pvrvk::DescriptorBufferInfo(_deviceResources->sortedIndicesBuffer, 0, _deviceResources->sortedIndicesBuffer->getSize()));
+
+		pvrvk::WriteDescriptorSet writeDescriptorSetUpdatedVelocity = pvrvk::WriteDescriptorSet(pvrvk::DescriptorType::e_STORAGE_BUFFER, _deviceResources->vectorComputeDescriptorSet[i], 6);
+		writeDescriptorSetUpdatedVelocity.setBufferInfo(0, pvrvk::DescriptorBufferInfo(_deviceResources->updatedVelocityBuffer, 0, _deviceResources->updatedVelocityBuffer->getSize()));
+
+		// Binding 7: particleCellBuffer
+		pvrvk::WriteDescriptorSet writeDescriptorSetParticleCell = pvrvk::WriteDescriptorSet(pvrvk::DescriptorType::e_STORAGE_BUFFER, _deviceResources->vectorComputeDescriptorSet[i], 7);
+		writeDescriptorSetParticleCell.setBufferInfo(0, pvrvk::DescriptorBufferInfo(_deviceResources->particleCellBuffer, 0, _deviceResources->particleCellBuffer->getSize()));
+
 		writeDescSets.push_back(writeDescriptorSetUniform);
 		writeDescSets.push_back(writeDescriptorSetStorage);
+		writeDescSets.push_back(writeDescriptorSetCellCount);
+		writeDescSets.push_back(writeDescriptorSetCellStart);
+		writeDescSets.push_back(writeDescriptorSetCellOffset);
+		writeDescSets.push_back(writeDescriptorSetSortedIndices);
+		writeDescSets.push_back(writeDescriptorSetUpdatedVelocity);
+		writeDescSets.push_back(writeDescriptorSetParticleCell);
 	}
 
 	_deviceResources->device->updateDescriptorSets(writeDescSets.data(), static_cast<uint32_t>(writeDescSets.size()), nullptr, 0);
 }
 
-/// <summary>Update the graphics descriptor sets (one per swapchain image).</summary>
+/// <summary>Update the graphics descriptor sets (one per frame slot), each pointing at that slot's scene settings slice</summary>
 void VulkanSPHFluidSimulation::updateGraphicsDescriptorSet()
 {
 	std::vector<pvrvk::WriteDescriptorSet> writeDescSets;
 
-	_deviceResources->vectorGraphicsDescriptorSet.resize(_swapchainLength);
+	_deviceResources->vectorGraphicsDescriptorSet.resize(_framesInFlight);
 
-	for (uint32_t i = 0; i < _swapchainLength; ++i)
+	for (uint32_t i = 0; i < _framesInFlight; ++i)
 	{
 		_deviceResources->vectorGraphicsDescriptorSet[i] = _deviceResources->descriptorPool->allocateDescriptorSet(_deviceResources->graphicsDescriptorSetLayout);
-		_deviceResources->vectorGraphicsDescriptorSet[i]->setObjectName("GraphicsSpwachain" + std::to_string(i) + "DescriptorSet");
+		_deviceResources->vectorGraphicsDescriptorSet[i]->setObjectName("GraphicsFrameSlot" + std::to_string(i) + "DescriptorSet");
 
 		// Binding 0: sceneSettingsBuffer
-		pvrvk::DescriptorBufferInfo descriptorBufferInfoUniform = pvrvk::DescriptorBufferInfo(_deviceResources->sceneSettingsBuffer, 0, _deviceResources->sceneSettingsBufferView.getDynamicSliceSize());
+		pvrvk::DescriptorBufferInfo descriptorBufferInfoUniform = pvrvk::DescriptorBufferInfo(_deviceResources->sceneSettingsBuffer,
+			_deviceResources->sceneSettingsBufferView.getDynamicSliceOffset(i), _deviceResources->sceneSettingsBufferView.getDynamicSliceSize());
 		pvrvk::WriteDescriptorSet writeDescriptorSetUniform = pvrvk::WriteDescriptorSet(pvrvk::DescriptorType::e_UNIFORM_BUFFER, _deviceResources->vectorGraphicsDescriptorSet[i], 0);
 		writeDescriptorSetUniform.setBufferInfo(0, descriptorBufferInfoUniform);
 
@@ -579,6 +777,30 @@ void VulkanSPHFluidSimulation::updateGraphicsDescriptorSet()
 	}
 
 	_deviceResources->device->updateDescriptorSets(writeDescSets.data(), static_cast<uint32_t>(writeDescSets.size()), nullptr, 0);
+}
+
+/// <summary>Create info for buffers accessed from both the graphics and compute queues: concurrent sharing only when the two queue families differ</summary>
+pvrvk::BufferCreateInfo VulkanSPHFluidSimulation::sharedBufferCreateInfo(VkDeviceSize size, pvrvk::BufferUsageFlags usage) const
+{
+	if (_queueFamilyIndices[0] == _queueFamilyIndices[1]) { return pvrvk::BufferCreateInfo(size, usage); }
+	return pvrvk::BufferCreateInfo(size, usage, pvrvk::BufferCreateFlags::e_NONE, pvrvk::SharingMode::e_CONCURRENT, _queueFamilyIndices.data(),
+		static_cast<uint32_t>(_queueFamilyIndices.size()));
+}
+
+/// <summary>Build one render snapshot buffer per frame slot. Compute copies the particle buffer into its slot's snapshot, which graphics then reads as the
+/// instance buffer, so the next frame's simulation can overwrite the particle buffer while this frame is still being drawn</summary>
+void VulkanSPHFluidSimulation::buildRenderSnapshotBuffers()
+{
+	_deviceResources->renderSnapshotBuffers.resize(_framesInFlight);
+	for (uint32_t i = 0; i < _framesInFlight; ++i)
+	{
+		_deviceResources->renderSnapshotBuffers[i] = pvr::utils::createBuffer(_deviceResources->device,
+			sharedBufferCreateInfo(static_cast<VkDeviceSize>(particleSystemBufferSize),
+				pvrvk::BufferUsageFlags::e_VERTEX_BUFFER_BIT | pvrvk::BufferUsageFlags::e_TRANSFER_DST_BIT),
+			pvrvk::MemoryPropertyFlags::e_DEVICE_LOCAL_BIT, pvrvk::MemoryPropertyFlags::e_DEVICE_LOCAL_BIT, _deviceResources->vmaAllocator,
+			pvr::utils::vma::AllocationCreateFlags::e_NONE);
+		_deviceResources->renderSnapshotBuffers[i]->setObjectName("RenderSnapshotFrameSlot" + std::to_string(i));
+	}
 }
 
 /// <summary>Build the vertex and index buffers for the sphere 3D model used to draw the particles.</summary>
@@ -668,52 +890,139 @@ void VulkanSPHFluidSimulation::buildSphereDrawingPipeline()
 	_deviceResources->sphereDrawingPipeline->setObjectName("SphereMeshGraphicsPipeline");
 }
 
-/// <summary>Record for each element in DeviceResources::computeCommandBuffers (equal to the number of swapchain images) the command buffers corresponding
+/// <summary>Record for each element in DeviceResources::computeCommandBuffers (one per frame slot) the command buffers corresponding
 /// to the compute commands used to perform the particle simulation. A barrier is added between commands to guarantee the updates from previous compute dispatches
-/// will be visible for the new dispatch </summary>
+/// will be visible for the new dispatch. Each command buffer ends by copying the particle buffer into that slot's render snapshot</summary>
 void VulkanSPHFluidSimulation::recordComputeCommandBuffer()
 {
 	// When using the VK_KHR_synchronization2 extension for memory barriers, the usual fields are present at the VkBufferMemoryBarrier memory barrier struct (source and
 	// destination access mask, source and destination queue familiy index), but VkBufferMemoryBarrier2KHR also incorporates source and destination pipeline stage, which is
 	// individually specified per buffer memory barrier struct (VkBufferMemoryBarrier2KHR), and per image memory barrier struct (VkImageMemoryBarrier2KHR)
+
+	// A single barrier set covering every storage buffer touched by the simulation. It is placed between each compute dispatch so the writes of one
+	// pass (including atomics) are visible to the reads and writes of the next pass inside the same command buffer
+	const pvrvk::Buffer gridBuffers[] = { _deviceResources->particleBuffer, _deviceResources->cellCountBuffer, _deviceResources->cellStartBuffer,
+		_deviceResources->cellOffsetBuffer, _deviceResources->sortedIndicesBuffer, _deviceResources->updatedVelocityBuffer, _deviceResources->particleCellBuffer };
+
 	pvrvk::MemoryBarrierSet2 barrier2;
-	barrier2.addBarrier(pvrvk::BufferMemoryBarrier2(
-		pvrvk::PipelineStageFlagBits2KHR::e_2_COMPUTE_SHADER_BIT_KHR, // srcStageMask
-		pvrvk::PipelineStageFlagBits2KHR::e_2_COMPUTE_SHADER_BIT_KHR, // dstStageMask
-		pvrvk::AccessFlagBits2KHR::e_2_SHADER_WRITE_BIT_KHR, // srcAccessMask
-		pvrvk::AccessFlagBits2KHR::e_2_SHADER_READ_BIT_KHR, // dstAccessMask
-		_deviceResources->computeQueue->getFamilyIndex(), // srcQueueFamilyIndexParam
-		_deviceResources->computeQueue->getFamilyIndex(), // dstQueueFamilyIndexParam
-		_deviceResources->particleBuffer, // buffer
-		0, // buffer offset
-		static_cast<uint32_t>(_deviceResources->particleBuffer->getSize()))); // buffer size to apply the barrier to
+	for (const pvrvk::Buffer& buffer : gridBuffers)
+	{
+		barrier2.addBarrier(pvrvk::BufferMemoryBarrier2(pvrvk::PipelineStageFlagBits2KHR::e_2_COMPUTE_SHADER_BIT_KHR, // srcStageMask
+			pvrvk::PipelineStageFlagBits2KHR::e_2_COMPUTE_SHADER_BIT_KHR, // dstStageMask
+			pvrvk::AccessFlagBits2KHR::e_2_SHADER_WRITE_BIT_KHR | pvrvk::AccessFlagBits2KHR::e_2_SHADER_READ_BIT_KHR, // srcAccessMask
+			pvrvk::AccessFlagBits2KHR::e_2_SHADER_WRITE_BIT_KHR | pvrvk::AccessFlagBits2KHR::e_2_SHADER_READ_BIT_KHR, // dstAccessMask
+			_deviceResources->computeQueue->getFamilyIndex(), // srcQueueFamilyIndexParam
+			_deviceResources->computeQueue->getFamilyIndex(), // dstQueueFamilyIndexParam
+			buffer, // buffer
+			0, // buffer offset
+			static_cast<uint32_t>(buffer->getSize()))); // buffer size to apply the barrier to
+	}
+
+	const uint32_t numParticleGroups = (numberParticles + computeWorkgroupSize - 1) / computeWorkgroupSize;
 
 	uint32_t offset = 0;
 
-	for (uint32_t i = 0; i < _swapchainLength; ++i)
+	// Initialize cell counts and stored particle cells once; subsequent frames maintain them incrementally
+	pvrvk::CommandBuffer initializeGrid = _deviceResources->computeCommandPool->allocateCommandBuffer();
+	initializeGrid->setVKSynchronization2IsSupported(true);
+	initializeGrid->begin(pvrvk::CommandBufferUsageFlags::e_ONE_TIME_SUBMIT_BIT);
+
+	initializeGrid->fillBuffer(_deviceResources->cellCountBuffer, 0, 0);
+
+	// Make the zeroed counts visible to the counting shader's atomic reads and writes
+	pvrvk::MemoryBarrierSet2 clearToCount;
+	clearToCount.addBarrier(pvrvk::BufferMemoryBarrier2(pvrvk::PipelineStageFlagBits2KHR::e_2_CLEAR_BIT_KHR,
+		pvrvk::PipelineStageFlagBits2KHR::e_2_COMPUTE_SHADER_BIT_KHR, pvrvk::AccessFlagBits2KHR::e_2_TRANSFER_WRITE_BIT_KHR,
+		pvrvk::AccessFlagBits2KHR::e_2_SHADER_READ_BIT_KHR | pvrvk::AccessFlagBits2KHR::e_2_SHADER_WRITE_BIT_KHR,
+		VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, _deviceResources->cellCountBuffer, 0, static_cast<uint32_t>(_deviceResources->cellCountBuffer->getSize())));
+	initializeGrid->pipelineBarrier2(clearToCount);
+
+	offset = _deviceResources->computeSimulationSettingsBufferView.getDynamicSliceOffset(0);
+	initializeGrid->bindDescriptorSets(pvrvk::PipelineBindPoint::e_COMPUTE, _deviceResources->computePipelinelayout, 0,
+		&_deviceResources->vectorComputeDescriptorSet[0], 1, &offset, 1);
+
+	initializeGrid->bindPipeline(_deviceResources->computePipelineCountCells);
+	initializeGrid->dispatch(numParticleGroups, 1, 1);
+	initializeGrid->pipelineBarrier2(barrier2);
+	initializeGrid->end();
+
+	// Publish particle uploads from the graphics queue before initialization reads them on the compute queue
+	pvrvk::Semaphore uploadReady = _deviceResources->device->createSemaphore();
+	pvrvk::SubmitInfo uploadReadySubmit;
+	uploadReadySubmit.signalSemaphores = &uploadReady;
+	uploadReadySubmit.numSignalSemaphores = 1;
+	_deviceResources->graphicsQueue->submit(&uploadReadySubmit, 1);
+
+	// Complete initialization before recording and submitting the recurring simulation work
+	pvrvk::PipelineStageFlags initializeWaitStage = pvrvk::PipelineStageFlags::e_COMPUTE_SHADER_BIT;
+	pvrvk::SubmitInfo initializeGridSubmit;
+	initializeGridSubmit.commandBuffers = &initializeGrid;
+	initializeGridSubmit.numCommandBuffers = 1;
+	initializeGridSubmit.waitSemaphores = &uploadReady;
+	initializeGridSubmit.numWaitSemaphores = 1;
+	initializeGridSubmit.waitDstStageMask = &initializeWaitStage;
+	_deviceResources->computeQueue->submit(&initializeGridSubmit, 1);
+	_deviceResources->computeQueue->waitIdle();
+
+	const pvrvk::BufferCopy snapshotCopy(0, 0, particleSystemBufferSize);
+
+	for (uint32_t i = 0; i < _framesInFlight; ++i)
 	{
+		const pvrvk::Buffer& snapshot = _deviceResources->renderSnapshotBuffers[i];
+
+		// Publish the integrated positions to the copy below
+		pvrvk::MemoryBarrierSet2 toSnapshotCopy;
+		toSnapshotCopy.addBarrier(pvrvk::BufferMemoryBarrier2(pvrvk::PipelineStageFlagBits2KHR::e_2_COMPUTE_SHADER_BIT_KHR, pvrvk::PipelineStageFlagBits2KHR::e_2_COPY_BIT_KHR,
+			pvrvk::AccessFlagBits2KHR::e_2_SHADER_WRITE_BIT_KHR, pvrvk::AccessFlagBits2KHR::e_2_TRANSFER_READ_BIT_KHR, VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED,
+			_deviceResources->particleBuffer, 0, particleSystemBufferSize));
+
+		// The next frame's compute must not overwrite the particle buffer before the copy has read it (write-after-read), and the next copy into this
+		// snapshot must be ordered after this one (write-after-write)
+		pvrvk::MemoryBarrierSet2 afterSnapshotCopy;
+		afterSnapshotCopy.addBarrier(pvrvk::BufferMemoryBarrier2(pvrvk::PipelineStageFlagBits2KHR::e_2_COPY_BIT_KHR, pvrvk::PipelineStageFlagBits2KHR::e_2_COMPUTE_SHADER_BIT_KHR,
+			pvrvk::AccessFlagBits2KHR::e_2_NONE_KHR, pvrvk::AccessFlagBits2KHR::e_2_SHADER_WRITE_BIT_KHR | pvrvk::AccessFlagBits2KHR::e_2_SHADER_READ_BIT_KHR,
+			VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, _deviceResources->particleBuffer, 0, particleSystemBufferSize));
+		afterSnapshotCopy.addBarrier(pvrvk::BufferMemoryBarrier2(pvrvk::PipelineStageFlagBits2KHR::e_2_COPY_BIT_KHR, pvrvk::PipelineStageFlagBits2KHR::e_2_COPY_BIT_KHR,
+			pvrvk::AccessFlagBits2KHR::e_2_TRANSFER_WRITE_BIT_KHR, pvrvk::AccessFlagBits2KHR::e_2_TRANSFER_WRITE_BIT_KHR, VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED,
+			snapshot, 0, particleSystemBufferSize));
+
 		_deviceResources->computeCommandBuffers[i]->begin();
 		pvr::utils::beginCommandBufferDebugLabel(_deviceResources->computeCommandBuffers[i], pvrvk::DebugUtilsLabel("Compute Commands"));
 
 		offset = _deviceResources->computeSimulationSettingsBufferView.getDynamicSliceOffset(i);
+		_deviceResources->computeCommandBuffers[i]->bindDescriptorSets(
+			pvrvk::PipelineBindPoint::e_COMPUTE, _deviceResources->computePipelinelayout, 0, &_deviceResources->vectorComputeDescriptorSet[i], 1, &offset, 1);
+
+		// Exclusive prefix sum of the per-cell counts to get each cell's start offset (single workgroup)
+		_deviceResources->computeCommandBuffers[i]->bindPipeline(_deviceResources->computePipelinePrefixSum);
+		_deviceResources->computeCommandBuffers[i]->dispatch(1, 1, 1);
+		_deviceResources->computeCommandBuffers[i]->pipelineBarrier2(barrier2);
+
+		// Scatter particle indices into their cell slots (counting sort)
+		_deviceResources->computeCommandBuffers[i]->bindPipeline(_deviceResources->computePipelineScatterParticles);
+		_deviceResources->computeCommandBuffers[i]->dispatch(numParticleGroups, 1, 1);
+		_deviceResources->computeCommandBuffers[i]->pipelineBarrier2(barrier2);
+
+		// Density and pressure update, now using the grid for neighbour search
 		_deviceResources->computeCommandBuffers[i]->bindPipeline(_deviceResources->computePipelineDensityPressureUpdate);
-		_deviceResources->computeCommandBuffers[i]->bindDescriptorSets(pvrvk::PipelineBindPoint::e_COMPUTE, _deviceResources->computePipelinelayout, 0, &_deviceResources->vectorComputeDescriptorSet[i], 1, &offset, 1);
-		_deviceResources->computeCommandBuffers[i]->dispatch(numberParticles, 1, 1);
-
-		// Add a barrier so the buffer writes from the previous compute dispatch are visible to the next compute dispatch inside the same command buffer
+		_deviceResources->computeCommandBuffers[i]->dispatch(numParticleGroups, 1, 1);
 		_deviceResources->computeCommandBuffers[i]->pipelineBarrier2(barrier2);
-		
+
+		// Pressure and viscosity force update, now using the grid for neighbour search
 		_deviceResources->computeCommandBuffers[i]->bindPipeline(_deviceResources->computePipelineAccelerationUpdate);
-		_deviceResources->computeCommandBuffers[i]->bindDescriptorSets(pvrvk::PipelineBindPoint::e_COMPUTE, _deviceResources->computePipelinelayout, 0, &_deviceResources->vectorComputeDescriptorSet[i], 1, &offset, 1);
-		_deviceResources->computeCommandBuffers[i]->dispatch(numberParticles, 1, 1);
-
-		// Add a barrier so the buffer writes from the previous compute dispatch are visible to the next compute dispatch inside the same command buffer
+		_deviceResources->computeCommandBuffers[i]->dispatch(numParticleGroups, 1, 1);
 		_deviceResources->computeCommandBuffers[i]->pipelineBarrier2(barrier2);
 
+		// Integrate particle positions
 		_deviceResources->computeCommandBuffers[i]->bindPipeline(_deviceResources->computePipelinePositionUpdate);
-		_deviceResources->computeCommandBuffers[i]->bindDescriptorSets(pvrvk::PipelineBindPoint::e_COMPUTE, _deviceResources->computePipelinelayout, 0, &_deviceResources->vectorComputeDescriptorSet[i], 1, &offset, 1);
-		_deviceResources->computeCommandBuffers[i]->dispatch(numberParticles, 1, 1);
-		
+		_deviceResources->computeCommandBuffers[i]->dispatch(numParticleGroups, 1, 1);
+		_deviceResources->computeCommandBuffers[i]->pipelineBarrier2(barrier2);
+
+		// Snapshot the particle state for this slot's graphics work
+		_deviceResources->computeCommandBuffers[i]->pipelineBarrier2(toSnapshotCopy);
+		_deviceResources->computeCommandBuffers[i]->copyBuffer(_deviceResources->particleBuffer, snapshot, 1, &snapshotCopy);
+		_deviceResources->computeCommandBuffers[i]->pipelineBarrier2(afterSnapshotCopy);
+
 		pvr::utils::endCommandBufferDebugLabel(_deviceResources->computeCommandBuffers[i]);
 
 		// end recording commands for the current command buffer
@@ -723,21 +1032,21 @@ void VulkanSPHFluidSimulation::recordComputeCommandBuffer()
 
 /// <summary>Record the graphics command buffers used to draw the particles in the scene using instanced rendering.</summary>
 /// <param name="commandBuffer">command buffer to be submitted to the graphics queue to record commands</param>
-/// <param name="swapchainIndex">current swap chain index</param>
-void VulkanSPHFluidSimulation::recordDrawMeshCommandBuffer(pvrvk::CommandBuffer commandBuffer, uint32_t swapchainIndex)
+/// <param name="frameSlot">frame slot whose descriptor set and render snapshot are bound</param>
+void VulkanSPHFluidSimulation::recordDrawMeshCommandBuffer(pvrvk::CommandBuffer commandBuffer, uint32_t frameSlot)
 {
 	pvr::utils::beginCommandBufferDebugLabel(commandBuffer, pvrvk::DebugUtilsLabel("Sphere"));
 
 	// calculate the dynamic offset to use
 	// enqueue the static states which wont be changed through out the frame
 	commandBuffer->bindPipeline(_deviceResources->sphereDrawingPipeline);
-	commandBuffer->bindDescriptorSet(pvrvk::PipelineBindPoint::e_GRAPHICS, _deviceResources->graphicsPipelineLayout, 0, _deviceResources->vectorGraphicsDescriptorSet[swapchainIndex], nullptr);
+	commandBuffer->bindDescriptorSet(pvrvk::PipelineBindPoint::e_GRAPHICS, _deviceResources->graphicsPipelineLayout, 0, _deviceResources->vectorGraphicsDescriptorSet[frameSlot], nullptr);
 
 	const uint32_t meshId = _sphereScene->getNode(0).getObjectId();
 	const pvr::assets::Mesh& mesh = _sphereScene->getMesh(meshId);
 
 	commandBuffer->bindVertexBuffer(_deviceResources->sphereVertexBufferObject, 0, vertexBufferBindID);
-	commandBuffer->bindVertexBuffer(_deviceResources->particleBuffer, 0, instanceBufferBindID);
+	commandBuffer->bindVertexBuffer(_deviceResources->renderSnapshotBuffers[frameSlot], 0, instanceBufferBindID);
 	commandBuffer->bindIndexBuffer(_deviceResources->sphereIndexBufferObject, 0, pvr::utils::convertToPVRVk(mesh.getFaces().getDataType()));
 	commandBuffer->drawIndexed(0, mesh.getNumFaces() * 3, 0, 0, numberParticles);
 
@@ -771,11 +1080,10 @@ void VulkanSPHFluidSimulation::animateSimulationBoundingX(float deltaTime)
 	}
 }
 
-/// <summary>Update for the current swapchain index those compute and scene settings that change per frame.</summary>
-void VulkanSPHFluidSimulation::updateSettingsBufferViews()
+/// <summary>Update for the given frame slot those compute and scene settings that change per frame. The caller must have waited for that slot's fences</summary>
+/// <param name="frameSlot">frame slot whose uniform slices are written</param>
+void VulkanSPHFluidSimulation::updateSettingsBufferViews(uint32_t frameSlot)
 {
-	const uint32_t swapchainIndex = _deviceResources->swapchain->getSwapchainIndex();
-
 	// Update the compute simulation settings buffer
 	float frameTime = float(getFrameTime());
 	_accumulatedExecutionTime += frameTime * 0.001f;
@@ -789,26 +1097,26 @@ void VulkanSPHFluidSimulation::updateSettingsBufferViews()
 	if (_accumulatedExecutionTime >= simulationTimeUntilChangingBoundingX)
 	{
 		animateSimulationBoundingX(deltaTime);
-		_deviceResources->computeSimulationSettingsBufferView.getElementByName("upperBoundX", 0, swapchainIndex).setValue(_upperBoundX);
+		_deviceResources->computeSimulationSettingsBufferView.getElementByName("upperBoundX", 0, frameSlot).setValue(_upperBoundX);
 	}
 
-	_deviceResources->computeSimulationSettingsBufferView.getElementByName("deltaTime", 0, swapchainIndex).setValue(deltaTime);
+	_deviceResources->computeSimulationSettingsBufferView.getElementByName("deltaTime", 0, frameSlot).setValue(deltaTime);
 
 	// if the memory property flags used by the buffers' device memory does not contain e_HOST_COHERENT_BIT then we must flush the memory
 	if (static_cast<uint32_t>(_deviceResources->computeSimulationSettingsBuffer->getDeviceMemory()->getMemoryFlags() & pvrvk::MemoryPropertyFlags::e_HOST_COHERENT_BIT) == 0)
 	{
-		_deviceResources->computeSimulationSettingsBuffer->getDeviceMemory()->flushRange(_deviceResources->computeSimulationSettingsBufferView.getDynamicSliceOffset(swapchainIndex),
+		_deviceResources->computeSimulationSettingsBuffer->getDeviceMemory()->flushRange(_deviceResources->computeSimulationSettingsBufferView.getDynamicSliceOffset(frameSlot),
 			_deviceResources->computeSimulationSettingsBufferView.getDynamicSliceSize());
 	}
 
 	// Update the scene settings buffer
-	_deviceResources->sceneSettingsBufferView.getElementByName("viewProjectionMatrix", 0, swapchainIndex).setValue(_viewProj);
+	_deviceResources->sceneSettingsBufferView.getElementByName("viewProjectionMatrix", 0, frameSlot).setValue(_viewProj);
 
 	// if the memory property flags used by the buffers' device memory does not contain e_HOST_COHERENT_BIT then we must flush the memory
 	if (static_cast<uint32_t>(_deviceResources->sceneSettingsBuffer->getDeviceMemory()->getMemoryFlags() & pvrvk::MemoryPropertyFlags::e_HOST_COHERENT_BIT) == 0)
 	{
 		_deviceResources->sceneSettingsBuffer->getDeviceMemory()->flushRange(
-			_deviceResources->sceneSettingsBufferView.getDynamicSliceOffset(swapchainIndex), _deviceResources->sceneSettingsBufferView.getDynamicSliceSize());
+			_deviceResources->sceneSettingsBufferView.getDynamicSliceOffset(frameSlot), _deviceResources->sceneSettingsBufferView.getDynamicSliceSize());
 	}
 }
 
@@ -818,7 +1126,9 @@ void VulkanSPHFluidSimulation::updateSettingsBufferViews()
 /// <returns>Return Result::Success if no error occurred.</returns>
 pvr::Result VulkanSPHFluidSimulation::initApplication()
 {
-	_frameId = 0;
+	_frameSlot = 0;
+	_framesInFlight = 1;
+
 	_boundingXGoingToLowerValue = true;
 	_boundingXAnimationAccumulatedTime = 0.0f;
 	_accumulatedExecutionTime = 0.0f;
@@ -854,7 +1164,9 @@ pvr::Result VulkanSPHFluidSimulation::initView()
 
 	// Create Vulkan 1.0 instance and retrieve compatible physical devices
 	pvr::utils::VulkanVersion VulkanVersion(1, 1, 0);
-	_deviceResources->instance = pvr::utils::createInstance(this->getApplicationName(), VulkanVersion, pvr::utils::InstanceExtensions(VulkanVersion));
+	pvr::utils::InstanceExtensions instanceExtensions(VulkanVersion);
+	instanceExtensions.removeExtension(VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME);
+	_deviceResources->instance = pvr::utils::createInstance(this->getApplicationName(), VulkanVersion, instanceExtensions);
 
 	if (_deviceResources->instance->getNumPhysicalDevices() == 0)
 	{
@@ -926,6 +1238,10 @@ pvr::Result VulkanSPHFluidSimulation::initView()
 		_deviceResources->computeQueue = _deviceResources->graphicsQueue;
 	}
 
+	_queueFamilyIndices = { _deviceResources->graphicsQueue->getFamilyIndex(), _deviceResources->computeQueue->getFamilyIndex() };
+	Log(LogLevel::Information, "SPH queue families: graphics %u, compute %u (%s sharing for cross-queue buffers)", _queueFamilyIndices[0], _queueFamilyIndices[1],
+		_queueFamilyIndices[0] == _queueFamilyIndices[1] ? "exclusive" : "concurrent");
+
 	pvr::utils::beginQueueDebugLabel(_deviceResources->graphicsQueue, pvrvk::DebugUtilsLabel("initView"));
 
 	_deviceResources->vmaAllocator = pvr::utils::vma::createAllocator(pvr::utils::vma::AllocatorCreateInfo(_deviceResources->device));
@@ -939,7 +1255,7 @@ pvr::Result VulkanSPHFluidSimulation::initView()
 	{
 		swapchainImageUsage |= pvrvk::ImageUsageFlags::e_TRANSFER_SRC_BIT;
 	}
-	
+
 	// Create the swapchain, on screen framebuffers and renderpass
 	auto swapChainCreateOutput = pvr::utils::createSwapchainRenderpassFramebuffers(_deviceResources->device, surface, getDisplayAttributes(),
 		pvr::utils::CreateSwapchainParameters().setAllocator(_deviceResources->vmaAllocator).setColorImageUsageFlags(swapchainImageUsage));
@@ -948,59 +1264,56 @@ pvr::Result VulkanSPHFluidSimulation::initView()
 	_deviceResources->onScreenFramebuffer = swapChainCreateOutput.framebuffer;
 
 	_swapchainLength = _deviceResources->swapchain->getSwapchainLength();
+	_framesInFlight = std::min(maxFramesInFlight, _swapchainLength);
+	Log(LogLevel::Information, "SPH swapchain images: %u, frames in flight: %u", _swapchainLength, _framesInFlight);
 
-	// Create the command pool and descriptor set pool
+	// Create the command pools and descriptor set pool
 	_deviceResources->commandPool = _deviceResources->device->createCommandPool(pvrvk::CommandPoolCreateInfo(_deviceResources->graphicsQueue->getFamilyIndex()));
 	_deviceResources->commandPool->setObjectName("Main Command Pool");
+	_deviceResources->computeCommandPool = _deviceResources->device->createCommandPool(pvrvk::CommandPoolCreateInfo(_deviceResources->computeQueue->getFamilyIndex()));
+	_deviceResources->computeCommandPool->setObjectName("Compute Command Pool");
 
 	// Create the pipeline cache
 	_deviceResources->pipelineCache = _deviceResources->device->createPipelineCache();
 
 	// Allocate all the Vulkan resources related resources (command buffers, semaphores and fences)
-
-	_deviceResources->imageAcquiredSemaphores.resize(_swapchainLength);
 	_deviceResources->presentationSemaphores.resize(_swapchainLength);
-	_deviceResources->computeSemaphores.resize(_swapchainLength);
-	_deviceResources->graphicsToComputeSemaphores.resize(_swapchainLength);
-	_deviceResources->computeFences.resize(_swapchainLength);
-	_deviceResources->graphicsFences.resize(_swapchainLength);
-	_deviceResources->graphicsCommandBuffers.resize(_swapchainLength);
-	_deviceResources->computeCommandBuffers.resize(_swapchainLength);
-
 	for (uint32_t i = 0; i < _swapchainLength; ++i)
 	{
-		// Per swapchain command buffers
-		_deviceResources->graphicsCommandBuffers[i] = _deviceResources->commandPool->allocateCommandBuffer();
-		_deviceResources->computeCommandBuffers[i] = _deviceResources->commandPool->allocateCommandBuffer();
-		_deviceResources->graphicsCommandBuffers[i]->setObjectName("MainCommandBufferSwapchain" + std::to_string(i));
-		_deviceResources->computeCommandBuffers[i]->setObjectName("ComputeCommandBufferSwapchain" + std::to_string(i));
-
-		_deviceResources->computeCommandBuffers[i]->setVKSynchronization2IsSupported(true);
-
-		// Per swapchain semaphores
-		_deviceResources->computeSemaphores[i] = _deviceResources->device->createSemaphore();
 		_deviceResources->presentationSemaphores[i] = _deviceResources->device->createSemaphore();
-		_deviceResources->imageAcquiredSemaphores[i] = _deviceResources->device->createSemaphore();
-
-		_deviceResources->computeSemaphores[i]->setObjectName("ComputeSemaphoreSwapchain" + std::to_string(i));
-		_deviceResources->presentationSemaphores[i]->setObjectName("PresentationSemaphoreSwapchain" + std::to_string(i));
-		_deviceResources->imageAcquiredSemaphores[i]->setObjectName("ImageAcquiredSemaphoreSwapchain" + std::to_string(i));
-
-		_deviceResources->graphicsToComputeSemaphores[i] = _deviceResources->device->createSemaphore();
-		_deviceResources->graphicsToComputeSemaphores[i]->setObjectName("GraphicsToComputeSemaphoreSwapchain" + std::to_string(i));
-
-		// Per swapchain fences
-		_deviceResources->graphicsFences[i] = _deviceResources->device->createFence(pvrvk::FenceCreateFlags::e_SIGNALED_BIT);
-		_deviceResources->computeFences[i] = _deviceResources->device->createFence(pvrvk::FenceCreateFlags::e_SIGNALED_BIT);
-		_deviceResources->graphicsFences[i]->setObjectName(std::string("Per Frame Command Buffer Fence [") + std::to_string(i) + "]");
-		_deviceResources->computeFences[i]->setObjectName(std::string("Per Frame Compute Command Buffer Fence [") + std::to_string(i) + "]");
+		_deviceResources->presentationSemaphores[i]->setObjectName("PresentationSemaphoreSwapchainImage" + std::to_string(i));
 	}
 
-	pvrvk::SubmitInfo preSignalInfo;
-	preSignalInfo.signalSemaphores = &_deviceResources->graphicsToComputeSemaphores[_swapchainLength - 1];
-	preSignalInfo.numSignalSemaphores = 1;
-	_deviceResources->graphicsQueue->submit(&preSignalInfo, 1);
-	_deviceResources->graphicsQueue->waitIdle();
+	_deviceResources->imageAcquiredSemaphores.resize(_framesInFlight);
+	_deviceResources->computeSemaphores.resize(_framesInFlight);
+	_deviceResources->computeFences.resize(_framesInFlight);
+	_deviceResources->graphicsFences.resize(_framesInFlight);
+	_deviceResources->computeCommandBuffers.resize(_framesInFlight);
+	_deviceResources->graphicsCommandBuffers.resize(_framesInFlight * _swapchainLength);
+
+	for (uint32_t i = 0; i < _framesInFlight; ++i)
+	{
+		_deviceResources->computeCommandBuffers[i] = _deviceResources->computeCommandPool->allocateCommandBuffer();
+		_deviceResources->computeCommandBuffers[i]->setObjectName("ComputeCommandBufferFrameSlot" + std::to_string(i));
+		_deviceResources->computeCommandBuffers[i]->setVKSynchronization2IsSupported(true);
+
+		for (uint32_t image = 0; image < _swapchainLength; ++image)
+		{
+			pvrvk::CommandBuffer& commandBuffer = _deviceResources->graphicsCommandBuffers[i * _swapchainLength + image];
+			commandBuffer = _deviceResources->commandPool->allocateCommandBuffer();
+			commandBuffer->setObjectName("MainCommandBufferFrameSlot" + std::to_string(i) + "Image" + std::to_string(image));
+		}
+
+		_deviceResources->computeSemaphores[i] = _deviceResources->device->createSemaphore();
+		_deviceResources->imageAcquiredSemaphores[i] = _deviceResources->device->createSemaphore();
+		_deviceResources->computeSemaphores[i]->setObjectName("ComputeSemaphoreFrameSlot" + std::to_string(i));
+		_deviceResources->imageAcquiredSemaphores[i]->setObjectName("ImageAcquiredSemaphoreFrameSlot" + std::to_string(i));
+
+		_deviceResources->graphicsFences[i] = _deviceResources->device->createFence(pvrvk::FenceCreateFlags::e_SIGNALED_BIT);
+		_deviceResources->computeFences[i] = _deviceResources->device->createFence(pvrvk::FenceCreateFlags::e_SIGNALED_BIT);
+		_deviceResources->graphicsFences[i]->setObjectName(std::string("Graphics Fence Frame Slot [") + std::to_string(i) + "]");
+		_deviceResources->computeFences[i]->setObjectName(std::string("Compute Fence Frame Slot [") + std::to_string(i) + "]");
+	}
 
 	// Create a single time submit command buffer for uploading resources
 	pvrvk::CommandBuffer uploadBuffer = _deviceResources->commandPool->allocateCommandBuffer();
@@ -1013,6 +1326,8 @@ pvr::Result VulkanSPHFluidSimulation::initView()
 	buildSphereParticleDescriptorSetLayout();
 	buildComputePipelines();
 	buildParticleBuffer(uploadBuffer);
+	buildGridBuffers();
+	buildRenderSnapshotBuffers();
 	buildParticleSimulationSettingsBuffer();
 	buildParticleDrawingBuffer();
 	updateComputeDescriptorSet();
@@ -1078,53 +1393,45 @@ pvr::Result VulkanSPHFluidSimulation::renderFrame()
 {
 	pvr::utils::beginQueueDebugLabel(_deviceResources->graphicsQueue, pvrvk::DebugUtilsLabel("renderFrame"));
 
-	// Semaphores are keyed to _frameId and shared across two queues, so both fences must be
-	// waited before acquire to ensure neither queue is still using this slot's semaphores
-	_deviceResources->graphicsFences[_frameId]->wait();
-	_deviceResources->graphicsFences[_frameId]->reset();
-	_deviceResources->computeFences[_frameId]->wait();
-	_deviceResources->computeFences[_frameId]->reset();
+	// Everything this slot owns (semaphores, command buffers, uniform slices, descriptor sets and render snapshot) is free once both fences signal
+	const uint32_t frameSlot = _frameSlot;
+	_deviceResources->graphicsFences[frameSlot]->wait();
+	_deviceResources->graphicsFences[frameSlot]->reset();
+	_deviceResources->computeFences[frameSlot]->wait();
+	_deviceResources->computeFences[frameSlot]->reset();
 
-	_deviceResources->swapchain->acquireNextImage(uint64_t(-1), _deviceResources->imageAcquiredSemaphores[_frameId]);
+	_deviceResources->swapchain->acquireNextImage(uint64_t(-1), _deviceResources->imageAcquiredSemaphores[frameSlot]);
 
 	const uint32_t swapchainIndex = _deviceResources->swapchain->getSwapchainIndex();
 
-	updateSettingsBufferViews();
+	updateSettingsBufferViews(frameSlot);
 
 	pvr::utils::beginQueueDebugLabel(_deviceResources->graphicsQueue, pvrvk::DebugUtilsLabel("Submitting per frame command buffers"));
 
-	// Submit compute command buffers to the compute queue. We will use a semaphore in the compute queue (computeSemaphores) that will be waited for
-	// in the graphics queue so the graphic commands part has the information for drawing updated when executed
+	// Compute frames run in submission order on the compute queue. Graphics never reads the simulation buffer, only this slot's snapshot,
+	// whose previous reader is protected by this slot's graphics fence, so compute does not wait on graphics
 	pvrvk::SubmitInfo submitInfoCompute;
-	pvrvk::PipelineStageFlags pipeWaitStageFlagsCompute = pvrvk::PipelineStageFlags::e_COMPUTE_SHADER_BIT;
-	submitInfoCompute.commandBuffers = &_deviceResources->computeCommandBuffers[swapchainIndex];
+	submitInfoCompute.commandBuffers = &_deviceResources->computeCommandBuffers[frameSlot];
 	submitInfoCompute.numCommandBuffers = 1;
-	// Wait for the immediately preceding frame's graphics to finish reading particleBuffer before overwriting it
-	const uint32_t prevFrameId = (_frameId + _swapchainLength - 1) % _swapchainLength;
-	submitInfoCompute.waitSemaphores = &_deviceResources->graphicsToComputeSemaphores[prevFrameId];
-	submitInfoCompute.numWaitSemaphores = 1;
-	submitInfoCompute.signalSemaphores = &_deviceResources->computeSemaphores[_frameId];
+	submitInfoCompute.signalSemaphores = &_deviceResources->computeSemaphores[frameSlot];
 	submitInfoCompute.numSignalSemaphores = 1;
-	submitInfoCompute.waitDstStageMask = &pipeWaitStageFlagsCompute;
-	_deviceResources->computeQueue->submit(&submitInfoCompute, 1, _deviceResources->computeFences[_frameId]);
+	_deviceResources->computeQueue->submit(&submitInfoCompute, 1, _deviceResources->computeFences[frameSlot]);
 
 	// For the graphics queue command buffer, wait for both the compute semaphore and the swapchain image acquire semaphore to be signaled 
 	// before doing any vertex shader work, and on completion signal the presentationSemaphores semaphore
 	pvrvk::SubmitInfo submitInfo;
-	// e_VERTEX_INPUT_BIT: particle buffer is read as an instance vertex attribute, which is fetched before vertex shading
+	// e_VERTEX_INPUT_BIT: the render snapshot is read as an instance vertex attribute, which is fetched before vertex shading
 	const pvrvk::PipelineStageFlags pipeWaitStageFlags[] = { pvrvk::PipelineStageFlags::e_VERTEX_INPUT_BIT, pvrvk::PipelineStageFlags::e_COLOR_ATTACHMENT_OUTPUT_BIT };
 	
-	std::vector<pvrvk::Semaphore> vectorSemaphore = { _deviceResources->computeSemaphores[_frameId], _deviceResources->imageAcquiredSemaphores[_frameId] };
-	submitInfo.waitSemaphores = vectorSemaphore.data();
+	std::array<pvrvk::Semaphore, 2> graphicsWaitSemaphores = { _deviceResources->computeSemaphores[frameSlot], _deviceResources->imageAcquiredSemaphores[frameSlot] };
+	submitInfo.waitSemaphores = graphicsWaitSemaphores.data();
 	submitInfo.numWaitSemaphores = 2;
 	submitInfo.waitDstStageMask = &pipeWaitStageFlags[0];
 	submitInfo.numCommandBuffers = 1;
-	submitInfo.commandBuffers = &_deviceResources->graphicsCommandBuffers[swapchainIndex];
-	// Signal both the presentation semaphore and the graphics-to-compute semaphore so the next compute for this slot can proceed
-	std::array<pvrvk::Semaphore, 2> graphicsSignalSemaphores = { _deviceResources->presentationSemaphores[_frameId], _deviceResources->graphicsToComputeSemaphores[_frameId] };
-	submitInfo.signalSemaphores = graphicsSignalSemaphores.data();
-	submitInfo.numSignalSemaphores = 2;
-	_deviceResources->graphicsQueue->submit(&submitInfo, 1, _deviceResources->graphicsFences[_frameId]);
+	submitInfo.commandBuffers = &_deviceResources->graphicsCommandBuffers[frameSlot * _swapchainLength + swapchainIndex];
+	submitInfo.signalSemaphores = &_deviceResources->presentationSemaphores[swapchainIndex];
+	submitInfo.numSignalSemaphores = 1;
+	_deviceResources->graphicsQueue->submit(&submitInfo, 1, _deviceResources->graphicsFences[frameSlot]);
 
 	pvr::utils::endQueueDebugLabel(_deviceResources->graphicsQueue);
 
@@ -1140,48 +1447,48 @@ pvr::Result VulkanSPHFluidSimulation::renderFrame()
 	pvrvk::PresentInfo presentInfo;
 	presentInfo.swapchains = &_deviceResources->swapchain;
 	presentInfo.numSwapchains = 1;
-	presentInfo.waitSemaphores = &_deviceResources->presentationSemaphores[_frameId];
+	presentInfo.waitSemaphores = &_deviceResources->presentationSemaphores[swapchainIndex];
 	presentInfo.numWaitSemaphores = 1;
 	presentInfo.imageIndices = &swapchainIndex;
 	_deviceResources->graphicsQueue->present(presentInfo);
 
 	pvr::utils::endQueueDebugLabel(_deviceResources->graphicsQueue);
 
-	_frameId = (_frameId + 1) % _swapchainLength;
+	_frameSlot = (frameSlot + 1) % _framesInFlight;
 
 	return pvr::Result::Success;
 }
 
-/// <summary>Record graphics command buffers per swapchain image.</summary>
+/// <summary>Record one graphics command buffer per (frame slot, swapchain image) pair. Each binds its slot's descriptor set and render snapshot and its image's framebuffer</summary>
 void VulkanSPHFluidSimulation::recordGraphicsCommandBuffer()
 {
 	pvrvk::ClearValue clearValues[2] = { pvrvk::ClearValue(0.0f, 0.45f, 0.41f, 1.f), pvrvk::ClearValue(1.f, 0u) };
 
-	for (uint32_t i = 0; i < _swapchainLength; ++i)
+	for (uint32_t slot = 0; slot < _framesInFlight; ++slot)
 	{
-		// begin recording commands for the current swap chain command buffer
-		_deviceResources->graphicsCommandBuffers[i]->begin();
-		pvr::utils::beginCommandBufferDebugLabel(_deviceResources->graphicsCommandBuffers[i], pvrvk::DebugUtilsLabel("Render Frame Commands"));
+		for (uint32_t image = 0; image < _swapchainLength; ++image)
+		{
+			pvrvk::CommandBuffer& commandBuffer = _deviceResources->graphicsCommandBuffers[slot * _swapchainLength + image];
 
-		// begin the render pass
-		_deviceResources->graphicsCommandBuffers[i]->beginRenderPass(
-			_deviceResources->onScreenFramebuffer[i], pvrvk::Rect2D(0, 0, getWidth(), getHeight()), true, clearValues, ARRAY_SIZE(clearValues));
+			commandBuffer->begin();
+			pvr::utils::beginCommandBufferDebugLabel(commandBuffer, pvrvk::DebugUtilsLabel("Render Frame Commands"));
 
-		recordDrawMeshCommandBuffer(_deviceResources->graphicsCommandBuffers[i], i);
+			commandBuffer->beginRenderPass(_deviceResources->onScreenFramebuffer[image], pvrvk::Rect2D(0, 0, getWidth(), getHeight()), true, clearValues, ARRAY_SIZE(clearValues));
 
-		// record the ui renderer commands
-		_deviceResources->uiRenderer.beginRendering(_deviceResources->graphicsCommandBuffers[i]);
-		_deviceResources->uiRenderer.getDefaultTitle()->render();
-		_deviceResources->uiRenderer.getSdkLogo()->render();
-		_deviceResources->uiRenderer.endRendering();
+			recordDrawMeshCommandBuffer(commandBuffer, slot);
 
-		// end the renderpass
-		_deviceResources->graphicsCommandBuffers[i]->endRenderPass();
+			// record the ui renderer commands
+			_deviceResources->uiRenderer.beginRendering(commandBuffer);
+			_deviceResources->uiRenderer.getDefaultTitle()->render();
+			_deviceResources->uiRenderer.getSdkLogo()->render();
+			_deviceResources->uiRenderer.endRendering();
 
-		pvr::utils::endCommandBufferDebugLabel(_deviceResources->graphicsCommandBuffers[i]);
+			commandBuffer->endRenderPass();
 
-		// end recording commands for the current command buffer
-		_deviceResources->graphicsCommandBuffers[i]->end();
+			pvr::utils::endCommandBufferDebugLabel(commandBuffer);
+
+			commandBuffer->end();
+		}
 	}
 }
 

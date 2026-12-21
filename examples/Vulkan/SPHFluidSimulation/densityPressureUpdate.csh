@@ -18,6 +18,14 @@ layout(set = 0, binding = 0) uniform computeSimulationSettingsBuffer
 	float fluidStiffness;   // Fluid stiffness
 	float fluidViscosity;   // Fluid viscosity
 	float speedDecay;       // Particle speed decay
+	float cellSize;         // Uniform grid cell size (equal to the core radius)
+	float gridMinX;         // Uniform grid lower corner in the x dimension
+	float gridMinY;         // Uniform grid lower corner in the y dimension
+	float gridMinZ;         // Uniform grid lower corner in the z dimension
+	int gridDimX;           // Number of grid cells in the x dimension
+	int gridDimY;           // Number of grid cells in the y dimension
+	int gridDimZ;           // Number of grid cells in the z dimension
+	int numberCells;        // Total number of grid cells (gridDimX * gridDimY * gridDimZ)
 	vec3 gravity;           // Particle gravity
 };
 
@@ -32,16 +40,24 @@ layout(std430, set = 0, binding = 1) buffer Particle
 	ParticleStruct particles[];
 };
 
+layout(std430, set = 0, binding = 2) buffer CellCountBuffer
+{
+	uint cellCount[];
+};
+
+layout(std430, set = 0, binding = 3) buffer CellStartBuffer
+{
+	uint cellStart[];
+};
+
+layout(std430, set = 0, binding = 5) buffer SortedIndicesBuffer
+{
+	uint sortedIndices[];
+};
+
 #define PI 3.141592653589793
-#define NUM_NEIGHBOUR_PARTICLE_PER_THREAD 512
-#define NUM_THREAD_PER_PARTICLE 8
 
-layout(local_size_x = 1, local_size_y = NUM_THREAD_PER_PARTICLE, local_size_z = 1) in;
-
-// Each particle's simulation process is done in two steps:
-//     + Density and pressure computation.
-//     + Pressure force and viscous force computation.
-// Following SPH approach, density, pressure, pressure force and viscous force are computed with specific kernels.
+layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
 
 // This shader implements the density and pressure computations for the Smoothed Particle Hydrodynamics (SPH) thesis 
 // "Accelerating Fluids Simulation Using SPH and Implementation on GPU" (http://uu.diva-portal.org/smash/get/diva2:885188/FULLTEXT01.pdf) [1]
@@ -51,58 +67,68 @@ layout(local_size_x = 1, local_size_y = NUM_THREAD_PER_PARTICLE, local_size_z = 
 // also present in eq 2.12 in [1]
 
 // The pressure is computed following the same equation suggested, where p = k * (Rho - Rho0), being k "a gas constant that depends on the temperature",
-// and being Rho and Rho0 the fluid density and the fluid rest density, with fluid rest density defined as "The density of a small portion of a fluid in a Lorentz 
-// frame in which that portion of the fluid is at rest.".
+// and being Rho and Rho0 the fluid density and the fluid rest density
 
-shared float arrayDensityAccumulatedValue[NUM_THREAD_PER_PARTICLE]; // One per workgroup thread
+// The neighbour search is accelerated with a uniform grid: each particle only inspects the 3x3x3 block of cells around it instead of every particle
+
+// Map a world space position to a grid cell, clamping particles that leave the grid into the boundary cells
+ivec3 cellCoord(vec3 position)
+{
+	ivec3 c = ivec3(floor((position - vec3(gridMinX, gridMinY, gridMinZ)) / cellSize));
+	return clamp(c, ivec3(0), ivec3(gridDimX - 1, gridDimY - 1, gridDimZ - 1));
+}
+
+int cellIndex(ivec3 c)
+{
+	return c.x + c.y * gridDimX + c.z * gridDimX * gridDimY;
+}
 
 void main()
 {
-	int i = int(gl_GlobalInvocationID.x);
-	int localThreadIndex = int(gl_LocalInvocationID.y);
+	uint i = gl_GlobalInvocationID.x;
+	if (i >= uint(numberParticles)) { return; }
 
+	vec3 positionI = particles[i].positionDensity.xyz;
+	float coreRadiusSquared = coreRadius * coreRadius;
 	float densityAccumulatedValue = 0.0;
-	float coreRadiusPow2 = pow(coreRadius, 2.0);
 
-	for (int j = (localThreadIndex * NUM_NEIGHBOUR_PARTICLE_PER_THREAD); j < (localThreadIndex * NUM_NEIGHBOUR_PARTICLE_PER_THREAD + NUM_NEIGHBOUR_PARTICLE_PER_THREAD); ++j)
+	ivec3 baseCell = cellCoord(positionI);
+
+	for (int dz = -1; dz <= 1; ++dz)
 	{
-		float particleDistanceSq = dot(particles[i].positionDensity - particles[j].positionDensity, particles[i].positionDensity - particles[j].positionDensity);
-
-		if (particleDistanceSq < coreRadiusPow2)
+		for (int dy = -1; dy <= 1; ++dy)
 		{
-			// Note: The original equation is commented below, using some precomputed values to lower computational cost
-			//densityAccumulatedValue += pow(pow(coreRadius, 2.0) - pow(particleDistance, 2.0), 3.0);
-			densityAccumulatedValue += pow(coreRadiusPow2 - particleDistanceSq, 3.0);
+			for (int dx = -1; dx <= 1; ++dx)
+			{
+				ivec3 c = baseCell + ivec3(dx, dy, dz);
+				if (c.x < 0 || c.y < 0 || c.z < 0 || c.x >= gridDimX || c.y >= gridDimY || c.z >= gridDimZ) { continue; }
+
+				int cell = cellIndex(c);
+				uint start = cellStart[cell];
+				uint count = cellCount[cell];
+
+				for (uint s = 0u; s < count; ++s)
+				{
+					uint j = sortedIndices[start + s];
+					vec3 difference = positionI - particles[j].positionDensity.xyz;
+					float particleDistanceSq = dot(difference, difference);
+
+					if (particleDistanceSq < coreRadiusSquared)
+					{
+						float t = coreRadiusSquared - particleDistanceSq;
+						densityAccumulatedValue += t * t * t;
+					}
+				}
+			}
 		}
 	}
 
-	arrayDensityAccumulatedValue[localThreadIndex] = densityAccumulatedValue;
+	float coreRadiusPow3 = coreRadius * coreRadius * coreRadius;
+	float coreRadiusPow9 = coreRadiusPow3 * coreRadiusPow3 * coreRadiusPow3;
 
-	// Add all the values each thread computed and stored in the shared variable arrayDensityAccumulatedValue
-	barrier();
+	// The Polynomial Kernel suggested by [1] is the default kernel used for the calculation of density
+	float densityResult = (mass * 315.0 / (64.0 * PI * coreRadiusPow9)) * densityAccumulatedValue;
 
-	if(mod(float(localThreadIndex), 2.0) == 0.0)
-	{
-		arrayDensityAccumulatedValue[localThreadIndex] += arrayDensityAccumulatedValue[localThreadIndex + 1];
-	}
-
-	barrier();
-
-	if(mod(float(localThreadIndex), 4.0) == 0.0)
-	{
-		arrayDensityAccumulatedValue[localThreadIndex] += arrayDensityAccumulatedValue[localThreadIndex + 2];
-	}
-
-	barrier();
-
-	if (localThreadIndex == 0)
-	{
-		arrayDensityAccumulatedValue[localThreadIndex] += arrayDensityAccumulatedValue[localThreadIndex + 4];
-
-		// The Polynomial Kernel suggested by [1] is the default kernel used for the calculation of density
-		float densityResult = (mass * 315.0 / (64.0 * PI * pow(coreRadius, 9.0))) * arrayDensityAccumulatedValue[localThreadIndex];
-		
-		particles[i].positionDensity.w = densityResult; // Particle density is stored in the w field of the positionDensity struct field
-		particles[i].velocityPressure.w = max(fluidStiffness * (densityResult - fluidRestDensity), 0.0); // Particle pressure is stored in the w field of the velocityPressure struct field
-	}
+	particles[i].positionDensity.w = densityResult; // Particle density is stored in the w field of the positionDensity struct field
+	particles[i].velocityPressure.w = max(fluidStiffness * (densityResult - fluidRestDensity), 0.0); // Particle pressure is stored in the w field of the velocityPressure struct field
 }

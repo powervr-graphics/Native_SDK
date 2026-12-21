@@ -17,6 +17,7 @@ enum class PostProcessingMethod
 {
 	SupernovaV1Mode1X = 0, /// <summary>Supernova V1 method where no upscaling is performed.</summary>
 	SupernovaV1Mode2X, /// <summary>Supernova V1 method with 2x upscaling performed.</summary>
+	NeuralSuperResolution, /// <summary>Neural Super Resolution upscaler.</summary>
 	YUVAColorConversion, /// <summary>YUVA color conversion.</summary>
 	PostProcessingMethodSize /// <summary>Helper enum to know the amount available enums in PostProcessingMethod.</summary>
 };
@@ -50,6 +51,11 @@ struct VulkanInitializationData
 
 	/// <summary>Vulkan image views used as input for the SuperResolution method selected, for each swachain index.</summary>
 	std::vector<std::vector<VkImageView>> vectorInputImageView;
+
+	/// <summary>Vulkan images backing the input image views, for each swapchain index. Optional: only provided by
+	/// applications that need the library to access the underlying images (e.g. the NSR input-frame dump).
+	/// Empty if not provided.</summary>
+	std::vector<std::vector<VkImage>> vectorInputImage;
 
 	/// <summary>Format of the 2D image used as input.</summary>
 	std::vector<VkFormat> inputImageFormat;

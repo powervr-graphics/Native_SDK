@@ -478,6 +478,7 @@ class VulkanImageBasedLighting : public pvr::Shell
 		PerFrame,
 		Model,
 		Material,
+		NumDescriptorSets
 	};
 
 	struct DeviceResources
@@ -515,7 +516,7 @@ class VulkanImageBasedLighting : public pvr::Shell
 		pvrvk::Sampler samplerBilinear, samplerTrilinear, samplerTrilinearLodClamped;
 
 		// descriptor set layouts
-		pvrvk::DescriptorSetLayout descSetLayouts[3];
+		pvrvk::DescriptorSetLayout descSetLayouts[DescSetIndex::NumDescriptorSets];
 
 		pvrvk::PipelineLayout pipelineLayout;
 
@@ -699,12 +700,24 @@ pvr::Result VulkanImageBasedLighting::initView()
 		_deviceResources->device->createCommandPool(pvrvk::CommandPoolCreateInfo(queueAccessInfo.familyId, pvrvk::CommandPoolCreateFlags::e_RESET_COMMAND_BUFFER_BIT));
 	if (!_deviceResources->commandPool) { return pvr::Result::UnknownError; }
 
+	constexpr auto numSkyboxImageSamplers = 1;
+	constexpr auto numModelImageSamplers = 4;
+	constexpr auto numMaterialImageSamplers = 4;
+	constexpr auto numCombinedImageSamplers = numSkyboxImageSamplers + numModelImageSamplers + numMaterialImageSamplers;
+
+	constexpr auto numSkyboxDynamicUniformBuffers = 1;
+	constexpr auto numModelDynamicUniformBuffers = 1;
+	constexpr auto numDynamicUniformBuffers = numSkyboxDynamicUniformBuffers + numModelDynamicUniformBuffers;
+
+	constexpr auto numUniformBuffers = 3;
+
+	constexpr auto numDescriptorSets = 4;
+
 	_deviceResources->descriptorPool = _deviceResources->device->createDescriptorPool(pvrvk::DescriptorPoolCreateInfo()
-																						  .addDescriptorInfo(pvrvk::DescriptorType::e_COMBINED_IMAGE_SAMPLER, static_cast<uint16_t>(5 * _swapchainLength))
-																						  .addDescriptorInfo(pvrvk::DescriptorType::e_UNIFORM_BUFFER_DYNAMIC, static_cast<uint16_t>(5 * _swapchainLength))
-																						  .addDescriptorInfo(pvrvk::DescriptorType::e_UNIFORM_BUFFER, static_cast<uint16_t>(5 * _swapchainLength))
-																						  .addDescriptorInfo(pvrvk::DescriptorType::e_STORAGE_IMAGE, static_cast<uint16_t>(2))
-																						  .setMaxDescriptorSets(static_cast<uint16_t>(5 * _swapchainLength)));
+																						  .addDescriptorInfo(pvrvk::DescriptorType::e_COMBINED_IMAGE_SAMPLER, numCombinedImageSamplers)
+																						  .addDescriptorInfo(pvrvk::DescriptorType::e_UNIFORM_BUFFER_DYNAMIC, numDynamicUniformBuffers)
+																						  .addDescriptorInfo(pvrvk::DescriptorType::e_UNIFORM_BUFFER, numUniformBuffers)
+																						  .setMaxDescriptorSets(numDescriptorSets));
 
 	if (!_deviceResources->descriptorPool) { return pvr::Result::UnknownError; }
 	_deviceResources->descriptorPool->setObjectName("DescriptorPool");
@@ -760,13 +773,13 @@ pvr::Result VulkanImageBasedLighting::initView()
 	createPipelineLayout();
 
 	// Create Descriptor Sets
-	_deviceResources->descSets[0] = _deviceResources->descriptorPool->allocateDescriptorSet(_deviceResources->descSetLayouts[0]);
-	_deviceResources->descSets[1] = _deviceResources->descriptorPool->allocateDescriptorSet(_deviceResources->descSetLayouts[1]);
-	_deviceResources->descSets[2] = _deviceResources->descriptorPool->allocateDescriptorSet(_deviceResources->descSetLayouts[2]);
+	_deviceResources->descSets[DescSetIndex::PerFrame] = _deviceResources->descriptorPool->allocateDescriptorSet(_deviceResources->descSetLayouts[DescSetIndex::PerFrame]);
+	_deviceResources->descSets[DescSetIndex::Material] = _deviceResources->descriptorPool->allocateDescriptorSet(_deviceResources->descSetLayouts[DescSetIndex::Material]);
+	_deviceResources->descSets[DescSetIndex::Model] = _deviceResources->descriptorPool->allocateDescriptorSet(_deviceResources->descSetLayouts[DescSetIndex::Model]);
 
-	_deviceResources->descSets[0]->setObjectName("DynamicUBODescriptorSet");
-	_deviceResources->descSets[1]->setObjectName("StaticUBODescriptorSet");
-	_deviceResources->descSets[2]->setObjectName("PerObjectUBODescriptorSet");
+	_deviceResources->descSets[DescSetIndex::PerFrame]->setObjectName("DynamicUBODescriptorSet");
+	_deviceResources->descSets[DescSetIndex::Model]->setObjectName("StaticUBODescriptorSet");
+	_deviceResources->descSets[DescSetIndex::Material]->setObjectName("PerObjectUBODescriptorSet");
 
 	bool requireSubmission = false;
 
@@ -1052,9 +1065,9 @@ void VulkanImageBasedLighting::createPipelineLayout()
 {
 	// create the pipeline layout
 	pvrvk::PipelineLayoutCreateInfo pipeLayoutInfo;
-	pipeLayoutInfo.addDescSetLayout(_deviceResources->descSetLayouts[0]);
-	pipeLayoutInfo.addDescSetLayout(_deviceResources->descSetLayouts[1]);
-	pipeLayoutInfo.addDescSetLayout(_deviceResources->descSetLayouts[2]);
+	pipeLayoutInfo.addDescSetLayout(_deviceResources->descSetLayouts[DescSetIndex::PerFrame]);
+	pipeLayoutInfo.addDescSetLayout(_deviceResources->descSetLayouts[DescSetIndex::Model]);
+	pipeLayoutInfo.addDescSetLayout(_deviceResources->descSetLayouts[DescSetIndex::Material]);
 
 	pipeLayoutInfo.setPushConstantRange(0,
 		pvrvk::PushConstantRange(

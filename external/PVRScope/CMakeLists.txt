@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.10)
+cmake_minimum_required(VERSION 3.22.1)
 
 if(NOT TARGET PVRScopeDeveloper OR NOT TARGET PVRScopeDeveloperShared)
 	# Create an imported target for PVRScopeDeveloper

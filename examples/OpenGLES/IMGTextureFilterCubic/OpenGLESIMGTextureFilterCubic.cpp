@@ -234,11 +234,13 @@ pvr::Result OpenGLESIMGTextureFilterCubic::releaseView()
 {
 	_uiRenderer.release();
 
-	if (_tex) gl::BindTexture(GL_TEXTURE_2D, _tex);
-	if (_cubicTex) gl::BindTexture(GL_TEXTURE_2D, _cubicTex);
+	if (_tex) gl::DeleteTextures(1, &_tex);
+	if (_cubicTex) gl::DeleteTextures(1, &_cubicTex);
 	if (_quadVbo) gl::DeleteBuffers(1, &_quadVbo);
 	if (_shaderProgram.handle) gl::DeleteProgram(_shaderProgram.handle);
 
+	_tex = _cubicTex = _quadVbo = _shaderProgram.handle = 0;
+	_context.reset();
 	return pvr::Result::Success;
 }
 
